@@ -1,0 +1,62 @@
+[package]
+edition = "2021"
+name = "exchanges"
+version = "0.1.0"
+
+[dependencies]
+aevo = { path = "../aevo" }
+binance = { path = "../binance" }
+bitget = { path = "../bitget" }
+bitmex = { path = "../bitmex" }
+coinex_swap = { path = "../coinex_swap" }
+coinw = { path = "../coinw" }
+common.workspace = true
+ex_core.workspace = true
+gate_swap = { path = "../gate_swap" }
+huobi = { path = "../huobi" }
+okx = { path = "../okx" }
+phemex = { path = "../phemex" }
+
+base64 = "0.21.4"
+chrono.workspace = true
+const-str.workspace = true
+log.workspace = true
+md-5 = "0.10.6"
+reqwest.workspace = true
+rust_decimal.workspace = true
+rust_decimal_macros.workspace = true
+rustc-hash.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_plain.workspace = true
+serde_urlencoded.workspace = true
+sonic-rs.workspace = true
+time.workspace = true
+tokio = { version = "1", features = [
+    "net",
+    "sync",
+    "time",
+    "macros",
+    "rt-multi-thread",
+] }
+ureq.workspace = true
+url.workspace = true
+ws-tool.workspace = true
+
+[dev-dependencies]
+libc.workspace = true
+once_cell.workspace = true
+tokio = { version = "1", features = ["full"] }
+toml = { version = "0.8.2", default-features = false, features = ["parse"] }
+
+[build-dependencies]
+codegen = { path = "../codegen" }
+
+[lints]
+workspace = true
+
+[[example]]
+name = "pub_ws_async"
+
+[[example]]
+name = "pub_ws_bitget"

@@ -1,0 +1,29 @@
+[package]
+edition.workspace = true
+license.workspace = true
+name = "okx"
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+common.workspace = true
+ex_core.workspace = true
+
+chrono.workspace = true
+const-str.workspace = true
+log.workspace = true
+once_cell.workspace = true
+reqwest.workspace = true
+rust_decimal.workspace = true
+rustc-hash.workspace = true
+serde.workspace = true
+serde_plain.workspace = true
+serde_urlencoded.workspace = true
+sonic-rs.workspace = true
+time.workspace = true
+ureq.workspace = true
+url.workspace = true
+ws-tool.workspace = true
+
+[lints]
+workspace = true

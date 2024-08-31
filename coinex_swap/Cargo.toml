@@ -1,0 +1,34 @@
+[package]
+edition.workspace = true
+license.workspace = true
+name = "coinex_swap"
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+common.workspace = true
+ex_core.workspace = true
+
+chrono.workspace = true
+flate2 = "1.0.28"
+log.workspace = true
+reqwest.workspace = true
+rust_decimal.workspace = true
+rustc-hash.workspace = true
+serde.workspace = true
+serde_plain.workspace = true
+serde_repr.workspace = true
+serde_urlencoded.workspace = true
+sha2.workspace = true
+sonic-rs.workspace = true
+ureq.workspace = true
+url.workspace = true
+ws-tool.workspace = true
+
+tokio = { version = "1", features = ["full"] }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+toml = { version = "0.8.2", default-features = false, features = ["parse"] }

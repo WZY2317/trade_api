@@ -1,0 +1,32 @@
+[package]
+edition.workspace = true
+license.workspace = true
+name = "coinw"
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+common.workspace = true
+ex_core.workspace = true
+
+log.workspace = true
+md-5 = "0.10.6"
+once_cell.workspace = true
+reqwest = { version = "0.11", default-features = false, features = [
+    "json",
+    "rustls-tls",
+    "blocking",
+] }
+rust_decimal.workspace = true
+rustc-hash.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_repr.workspace = true
+serde_urlencoded.workspace = true
+sonic-rs.workspace = true
+ureq.workspace = true
+url.workspace = true
+ws-tool.workspace = true
+
+[lints]
+workspace = true

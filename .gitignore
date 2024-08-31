@@ -1,0 +1,14 @@
+target
+Cargo.lock
+.DS_Store
+__pycache__
+.ipynb_checkpoints
+
+*.swp
+*.swo
+*.swn
+.vscode
+.idea
+
+rustc-ice*
+aevo.toml
