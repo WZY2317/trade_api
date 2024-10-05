@@ -15,6 +15,7 @@ members = [
     "aevo",
     "phemex",
     "aevo",
+    "bybit",
 
 ]
 resolver = "2"

@@ -438,7 +438,7 @@ mod swap_sync {
     }
 
     #[test]
-    // #[ignore = "need http proxy and api key"]
+    #[ignore = "need http proxy and api key"]
     fn test_kline_binance() {
         use std::time::Duration;
         use tokio::runtime::Runtime;

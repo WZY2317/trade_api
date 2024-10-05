@@ -256,6 +256,9 @@ impl Exchange {
             Exchange::PhemexSwap => secret
                 .map(|s| format!("PMX_{s}"))
                 .unwrap_or_else(|| format!("PMX_{}", random_suffix_datetime(29))),
+            Exchange::BybitSpot | Exchange::BybitSwap => secret
+                .map(|s| format!("Byb_{s}"))
+                .unwrap_or_else(|| format!("Byb__{}", random_suffix_datetime(29))),
             _ => unimplemented!("{self} not impl create_client_id"),
         }
     }
@@ -392,6 +395,29 @@ pub enum QuoteCcy {
     /// binance
     BUSD,
     FDUSD,
+    DAI,
+    /// bybit_spot
+    BRZ,
+    ///bybit_spot
+    BRL,
+    ///bybit_spot
+    USDE,
+    ///bybit_spot
+    PLN,
+    ///bybit_spot
+    TRY,
+    ///bybit_spot
+    XRP,
+    AUD,
+    ACS,
+    BIT,
+    ADA,
+    TUSD,
+    MNT,
+    ACH,
+    AGLD,
+    ZEC,
+    TFUEL,
     /// quote解析失败或者交割合约
     Other,
 }

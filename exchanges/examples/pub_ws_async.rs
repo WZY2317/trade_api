@@ -5,6 +5,7 @@ use exchanges::base::{NewAsyncRest, NewAsyncWs};
 use log::info;
 
 #[tokio::main]
+#[ignore]
 async fn main() {
     common::init_logger();
     let exchange = Exchange::BitgetSwap;
