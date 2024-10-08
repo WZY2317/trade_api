@@ -120,6 +120,24 @@ impl Deref for BybitSpotAsyncRest {
     }
 }
 impl BybitSpotAsyncRest {
+    pub async fn get_tickers_by_symbol(&self, symbol: Symbol) -> Result<BybitSpotTicker, Error> {
+        let req = SymbolReq::new(symbol)?;
+        let ticker: BybitTickersData = self
+            .req(
+                Method::GET,
+                path::TICKER_SYMBOL,
+                &sonic_rs::to_string(&req)?,
+                "",
+                false,
+            )
+            .await?;
+        println!("ssss");
+        if let Some(first_ticker) = ticker.list.first().cloned() {
+            Ok(first_ticker)
+        } else {
+            Err(Error::new("symbol not found"))
+        }
+    }
     pub fn new(config: ExConfig) -> Self {
         Self(BybitSwapAsyncRest::new(config))
     }

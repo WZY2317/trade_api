@@ -1326,7 +1326,7 @@ where
         Ok(None) // 如果是 None 也返回 None
     }
 }
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct BybitTicker {
     pub symbol: BybitSymbol,
@@ -1361,4 +1361,9 @@ pub struct BybitTicker {
     pub pre_open_price: Option<String>, // 用 Option<String> 表示可能为空的开盘价
     pub pre_qty: Option<String>, // 用 Option<String> 表示可能为空的数量
     pub cur_pre_listing_phase: Option<String>, // 用 Option<String> 表示可能为空的上市阶段
+}
+#[derive(Debug, Serialize)]
+pub struct TickerReq {
+    pub category: CategoryType,
+    pub symbol: BybitSymbol,
 }

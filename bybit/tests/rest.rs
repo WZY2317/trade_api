@@ -1,4 +1,4 @@
-use bybit::{BybitSpotAsyncRest, BybitSpotRest, BybitSwapRest, GET_SPOT_INFO};
+use bybit::{BybitSpotAsyncRest, BybitSpotRest, BybitSwapAsyncRest, BybitSwapRest, GET_SPOT_INFO};
 use ex_core::{
     AsyncRest, ExConfig, Exchange, Order, OrderBase, PostOrderParams, Side, Symbol, TimeInForce,
 };
@@ -154,4 +154,23 @@ async fn async_cancel_spot_order() {
         .cancel_order(Symbol::new("PEPE"), "1789985394235021824")
         .await
         .unwrap();
+}
+#[tokio::test]
+#[ignore]
+async fn async_get_ticker_by_symbol() {
+    let client: BybitSwapAsyncRest = BybitSwapAsyncRest::new(ExConfig::default());
+    let ticker = client
+        .get_tickers_by_symbol(Symbol::new("ETH"))
+        .await
+        .unwrap();
+    dbg!(&ticker);
+}
+#[tokio::test]
+async fn async_get_ticker_by_symbol_spot() {
+    let client: BybitSpotAsyncRest = BybitSpotAsyncRest::new(ExConfig::default());
+    let ticker = client
+        .get_tickers_by_symbol(Symbol::new("ETH"))
+        .await
+        .unwrap();
+    dbg!(&ticker);
 }
