@@ -318,6 +318,10 @@ pub struct BybitSwapAsyncRest {
     pub(crate) config: ExConfig,
 }
 impl BybitSwapAsyncRest {
+    pub async fn get_tickers(&self) -> Result<Vec<BybitTicker>, Error> {
+        let tickers: BybitTickerData = self.req(Method::GET, path::TICKERS, "", "", false).await?;
+        Ok(tickers.list)
+    }
     #[allow(dead_code)]
     fn base_url(config: &ExConfig) -> url::Url {
         let url = if config.is_testnet {
