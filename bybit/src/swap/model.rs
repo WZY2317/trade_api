@@ -501,7 +501,7 @@ pub struct ByBitMarket {
     delivery_time: String,
     delivery_fee_rate: String,
     price_scale: String,
-    leverage_filter: LeverageFilter,
+    pub leverage_filter: LeverageFilter,
     price_filter: PriceFilter,
     lot_size_filter: LotSizeFilter,
     unified_margin_trade: bool,
@@ -555,28 +555,28 @@ impl From<&ByBitMarket> for Market {
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
-struct LotSizeFilter {
-    max_order_qty: Decimal,
-    min_order_qty: Decimal,
-    qty_step: Decimal,
-    post_only_max_order_qty: Decimal,
-    max_mkt_order_qty: Decimal,
-    min_notional_value: Decimal,
+pub struct LotSizeFilter {
+    pub max_order_qty: Decimal,
+    pub min_order_qty: Decimal,
+    pub qty_step: Decimal,
+    pub post_only_max_order_qty: Decimal,
+    pub max_mkt_order_qty: Decimal,
+    pub min_notional_value: Decimal,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
-struct PriceFilter {
-    min_price: Decimal,
-    max_price: Decimal,
-    tick_size: Decimal,
+pub struct PriceFilter {
+    pub min_price: Decimal,
+    pub max_price: Decimal,
+    pub tick_size: Decimal,
 }
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
-struct LeverageFilter {
-    min_leverage: Decimal,
-    max_leverage: Decimal,
-    leverage_step: Decimal,
+pub struct LeverageFilter {
+    pub min_leverage: Decimal,
+    pub max_leverage: Decimal,
+    pub leverage_step: Decimal,
 }
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
