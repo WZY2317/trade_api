@@ -5,9 +5,10 @@ use base::rest::*;
 use ex_core::{rest::new_async_rest_client, AsyncRest};
 
 use super::model::{
-    generate_signature, AccountInfo, AccountReq, AccountType, AllMarkets, BybitOrderReq,
-    BybitOrderRsp, BybitSymbol, BybitTicker, BybitTickerData, CancelReq, CategoryType, LeverageReq,
-    MarketReq, PositionList, PositionReq, SetPosModeReq, TickerReq, GET_PRODUCT_INFO,
+    generate_signature, AccountInfo, AccountReq, AccountType, AllMarkets, ByBitMarket,
+    BybitOrderReq, BybitOrderRsp, BybitSymbol, BybitTicker, BybitTickerData, CancelReq,
+    CategoryType, LeverageReq, MarketReq, PositionList, PositionReq, SetPosModeReq, TickerReq,
+    GET_PRODUCT_INFO,
 };
 use super::prelude::*;
 
@@ -75,6 +76,23 @@ impl BybitSwapRest {
             false,
         )?;
         Ok(exchanges_info)
+    }
+    pub fn get_product_info_by_symbol(&self, symbol: Symbol) -> Result<ByBitMarket, Error> {
+        let ex_symbol = match GET_PRODUCT_INFO.base_and_remote.get(&symbol).cloned() {
+            Some(product_info) => product_info.symbol,
+            None => {
+                return Err(Error::new("Symbol not found"));
+            }
+        };
+        let req = MarketReq::new(Some(ex_symbol));
+        let exchanges_info: AllMarkets = self.req(
+            Method::GET,
+            path::MARKET,
+            &sonic_rs::to_string(&req)?,
+            "",
+            false,
+        )?;
+        Ok(exchanges_info.list[0].clone())
     }
     ///获取ticker的列表,带有资金费率的
     pub fn get_tickers(&self) -> Result<Vec<BybitTicker>, Error> {
@@ -341,6 +359,25 @@ impl BybitSwapAsyncRest {
     pub async fn get_tickers(&self) -> Result<Vec<BybitTicker>, Error> {
         let tickers: BybitTickerData = self.req(Method::GET, path::TICKERS, "", "", false).await?;
         Ok(tickers.list)
+    }
+    pub async fn get_product_info_by_symbol(&self, symbol: Symbol) -> Result<ByBitMarket, Error> {
+        let ex_symbol = match GET_PRODUCT_INFO.base_and_remote.get(&symbol).cloned() {
+            Some(product_info) => product_info.symbol,
+            None => {
+                return Err(Error::new("Symbol not found"));
+            }
+        };
+        let req = MarketReq::new(Some(ex_symbol));
+        let exchanges_info: AllMarkets = self
+            .req(
+                Method::GET,
+                path::MARKET,
+                &sonic_rs::to_string(&req)?,
+                "",
+                false,
+            )
+            .await?;
+        Ok(exchanges_info.list[0].clone())
     }
     pub async fn get_tickers_by_symbol(&self, symbol: Symbol) -> Result<BybitTicker, Error> {
         let ex_symbol = match GET_PRODUCT_INFO.base_and_remote.get(&symbol).cloned() {

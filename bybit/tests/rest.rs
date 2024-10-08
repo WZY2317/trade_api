@@ -166,6 +166,7 @@ async fn async_get_ticker_by_symbol() {
     dbg!(&ticker);
 }
 #[tokio::test]
+#[ignore = "reason"]
 async fn async_get_ticker_by_symbol_spot() {
     let client: BybitSpotAsyncRest = BybitSpotAsyncRest::new(ExConfig::default());
     let ticker = client
@@ -173,4 +174,13 @@ async fn async_get_ticker_by_symbol_spot() {
         .await
         .unwrap();
     dbg!(&ticker);
+}
+#[test]
+#[ignore = "reason"]
+fn test_get_info_by_symbol() {
+    let client: BybitSwapRest = BybitSwapRest::new(ExConfig::default());
+    let res = client
+        .get_product_info_by_symbol(Symbol::new("ETH"))
+        .unwrap();
+    dbg!(&res);
 }

@@ -213,7 +213,7 @@ pub struct LeverageReq {
 pub struct MarketReq {
     category: CategoryType,
     #[serde(skip_serializing_if = "Option::is_none")]
-    symbol: Option<String>,
+    symbol: Option<BybitSymbol>,
     #[serde(skip_serializing_if = "Option::is_none")]
     status: Option<String>,
     #[serde(rename = "baseCoin")]
@@ -457,10 +457,10 @@ impl Serialize for BybitSymbol {
 }
 
 impl MarketReq {
-    pub fn new(_symbol: Option<Symbol>) -> Self {
+    pub fn new(symbol: Option<BybitSymbol>) -> Self {
         MarketReq {
             category: CategoryType::default(),
-            symbol: None,
+            symbol,
             status: None,
             base_coin: None,
             limit: None,
