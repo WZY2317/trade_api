@@ -1329,7 +1329,7 @@ where
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BybitTicker {
-    symbol: BybitSymbol,
+    pub symbol: BybitSymbol,
     pub last_price: Decimal,     // 用 Decimal 表示价格
     pub index_price: Decimal,    // 用 Decimal 表示指数价格
     pub mark_price: Decimal,     // 用 Decimal 表示标记价格
