@@ -15,19 +15,19 @@ pub struct BybitTickersData {
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct BybitSpotTicker {
-    symbol: BybitSymbol,
-    bid1_price: Decimal,
-    bid1_size: Decimal,
-    ask1_size: Decimal,
-    ask1_price: Decimal,
-    prev_price_24h: Decimal,
-    last_price: Decimal,
-    price_24h_pcnt: Decimal,
-    high_price_24h: Decimal,
-    low_price_24h: Decimal,
-    turnover_24h: Decimal,
-    volume_24h: Decimal,
-    usd_index_price: Option<Decimal>,
+    pub symbol: BybitSymbol,
+    pub bid1_price: Decimal,
+    pub bid1_size: Decimal,
+    pub ask1_size: Decimal,
+    pub ask1_price: Decimal,
+    pub prev_price_24h: Decimal,
+    pub last_price: Decimal,
+    pub price_24h_pcnt: Decimal,
+    pub high_price_24h: Decimal,
+    pub low_price_24h: Decimal,
+    pub turnover_24h: Decimal,
+    pub volume_24h: Decimal,
+    pub usd_index_price: Option<Decimal>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
