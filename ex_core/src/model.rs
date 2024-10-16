@@ -58,6 +58,7 @@ pub const USDT: &str = "USDT";
 pub enum Exchange {
     #[default]
     BinanceSwap,
+    BinancePm,
     GateSwap,
     OkxSwap,
     OkxFutures,
@@ -162,7 +163,7 @@ impl Exchange {
             | Self::OkxFutures
             | Self::OkxMargin
             | Self::OkxOption => Self::OkxSpot,
-            Self::BinanceSpot | Self::BinanceSwap => Self::BinanceSpot,
+            Self::BinanceSpot | Self::BinanceSwap | Self::BinancePm => Self::BinanceSpot,
             Self::CoinexSpot | Self::CoinexSwap => Self::CoinexSpot,
             Self::KucoinSpot | Self::KucoinSwap => Self::KucoinSpot,
             Self::GateSwap | Self::GateSpot => Self::GateSpot,
@@ -185,7 +186,7 @@ impl Exchange {
             | Self::OkxFutures
             | Self::OkxMargin
             | Self::OkxOption => Self::OkxSwap,
-            Self::BinanceSpot | Self::BinanceSwap => Self::BinanceSwap,
+            Self::BinanceSpot | Self::BinanceSwap | Self::BinancePm => Self::BinanceSwap,
             Self::CoinexSpot | Self::CoinexSwap => Self::CoinexSwap,
             Self::KucoinSpot | Self::KucoinSwap => Self::KucoinSwap,
             Self::GateSwap | Self::GateSpot => Self::GateSwap,
@@ -238,6 +239,9 @@ impl Exchange {
             Exchange::BinanceSwap => secret
                 .map(|s| format!("BN_{s}"))
                 .unwrap_or_else(|| format!("BN_{}", random_suffix_datetime(29))),
+            Exchange::BinancePm => secret
+                .map(|s| format!("BNPM_{s}"))
+                .unwrap_or_else(|| format!("BNPM_{}", random_suffix_datetime(27))),
             Exchange::CoinexSwap => secret
                 .map(|s| format!("CX_{s}"))
                 .unwrap_or_else(|| format!("CX_{}", random_suffix_datetime(29))),

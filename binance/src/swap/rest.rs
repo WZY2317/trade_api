@@ -922,7 +922,6 @@ mod path {
     pub const PATH_KLINE: &str = "/fapi/v1/klines";
     pub const PATH_FUNDING: &str = "/fapi/v1/premiumIndex";
     pub const PATH_FUNDING_INFO: &str = "/fapi/v1/fundingInfo";
-
     /// private api
     pub const PATH_USER_TRADE: &str = "/fapi/v1/userTrades";
     pub const PATH_ORDER: &str = "/fapi/v1/order";
