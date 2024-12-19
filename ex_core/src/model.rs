@@ -1263,6 +1263,7 @@ pub struct Kline {
     pub trades: Option<u32>,
     pub buyer_taker_volume: Option<Decimal>,
     pub buyer_taker_turnover: Option<Decimal>,
+    pub is_finish: Option<bool>,
 }
 impl Kline {
     pub fn avg_price(&self) -> Decimal {

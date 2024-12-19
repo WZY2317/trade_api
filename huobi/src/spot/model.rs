@@ -164,6 +164,7 @@ impl Into<Kline> for KlineRsp {
             trades: Some(self.count),
             buyer_taker_volume: None,
             buyer_taker_turnover: None,
+            is_finish: None,
         }
     }
 }

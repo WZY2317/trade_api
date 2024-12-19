@@ -482,6 +482,7 @@ impl From<KlinePayload> for base::SyKline {
                 buyer_taker_volume: Some(value.kline.buy_qty),
                 buyer_taker_turnover: Some(value.kline.buy_amount),
                 trades: Some(value.kline.number as u32),
+                is_finish: Some(value.kline.finish),
             },
         }
     }
@@ -1492,6 +1493,7 @@ impl From<BnKline> for base::Kline {
             trades: Some(v.8),
             buyer_taker_volume: Some(v.9),
             buyer_taker_turnover: Some(v.10),
+            is_finish: None,
         }
     }
 }
