@@ -203,6 +203,7 @@ impl From<DydxKline> for Kline {
             trades: Some(v.trades),
             buyer_taker_volume: None,
             buyer_taker_turnover: None,
+            is_finish: None,
         }
     }
 }

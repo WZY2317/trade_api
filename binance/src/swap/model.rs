@@ -1,5 +1,4 @@
-use std::str::FromStr;
-
+use crate::pm;
 use crate::{base, BinanceSwapRest};
 use base::*;
 use common::error::Error;
@@ -7,6 +6,7 @@ use once_cell::sync::Lazy;
 use rust_decimal::Decimal;
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
+use std::str::FromStr;
 
 pub const EXCHANGE: Exchange = Exchange::BinanceSwap;
 
@@ -63,6 +63,20 @@ pub static SPOT_SYMBOL_TO_PREFIX_MUL: Lazy<FxHashMap<String, u16>> = Lazy::new(|
         let symbol = symbol.symbol;
         if symbol.prefix_mul != 1 {
             map.insert(symbol.inner.base, symbol.prefix_mul);
+        }
+    }
+    map
+});
+pub static UM_SYMBOL: Lazy<FxHashMap<String, String>> = Lazy::new(|| {
+    let mut map = FxHashMap::with_capacity_and_hasher(8, std::hash::BuildHasherDefault::default());
+    for info in pm::rest::BinancePmSwapRest::new(ExConfig::default())
+        .um_exchange_info()
+        .unwrap()
+        .symbols
+    {
+        if info.is_cm_contract() {
+            let base_asset = info.base_asset.clone();
+            map.insert(base_asset, info.symbol);
         }
     }
     map
@@ -468,6 +482,7 @@ impl From<KlinePayload> for base::SyKline {
                 buyer_taker_volume: Some(value.kline.buy_qty),
                 buyer_taker_turnover: Some(value.kline.buy_amount),
                 trades: Some(value.kline.number as u32),
+                is_finish: Some(value.kline.finish),
             },
         }
     }
@@ -1478,6 +1493,7 @@ impl From<BnKline> for base::Kline {
             trades: Some(v.8),
             buyer_taker_volume: Some(v.9),
             buyer_taker_turnover: Some(v.10),
+            is_finish: None,
         }
     }
 }

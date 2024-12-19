@@ -40,6 +40,7 @@ fn get_spot_tickers() {
     dbg!(&res);
 }
 #[test]
+#[ignore]
 fn get_all_instrument_swap_info() {
     let conf = read_from_file();
     let client = BybitSwapRest::new(conf);

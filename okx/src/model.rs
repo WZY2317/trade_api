@@ -600,6 +600,7 @@ impl From<OkxKline> for Kline {
             trades: None,
             buyer_taker_volume: None,
             buyer_taker_turnover: None,
+            is_finish: None,
         }
     }
 }
