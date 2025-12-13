@@ -912,7 +912,7 @@ impl CeSwapAsyncRest {
             amount: Decimal,
         }
 
-        self.post(
+        self.post::<_, ()>(
             V2_PREFIX,
             "assets/transfer",
             Params {

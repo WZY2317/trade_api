@@ -338,7 +338,7 @@ impl OrderBase for BybitSwapRest {
             symbol: ex_symbol.to_string(),
             order_id: order_id.to_string(),
         };
-        self.req(
+        self.req::<()>(
             Method::POST,
             path::CANCEL,
             "",
@@ -522,7 +522,7 @@ impl AsyncRest for BybitSwapAsyncRest {
             symbol: ex_symbol.to_string(),
             order_id: order_id.to_string(),
         };
-        self.req(
+        self.req::<()>(
             Method::POST,
             path::CANCEL,
             "",

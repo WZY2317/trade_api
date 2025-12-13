@@ -57,7 +57,7 @@ impl BybitSpotRest {
                 "OFF".to_string()
             },
         };
-        self.req(
+        self.req::<()>(
             Method::POST,
             path::HEDGE_MODE,
             &sonic_rs::to_string(&param)?,
