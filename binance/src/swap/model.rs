@@ -913,6 +913,9 @@ pub enum Filter {
     MaxNumAlgoOrders(MaxNumAlgoOrders),
     MinNotional(MinNotional),
     PercentPrice(PercentPrice),
+    PositionRiskControl(PositionRiskControl),
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Deserialize, Debug)]
@@ -963,6 +966,12 @@ pub struct PercentPrice {
     pub multiplier_up: Decimal,
     pub multiplier_down: Decimal,
     pub multiplier_decimal: Decimal,
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct PositionRiskControl {
+    pub position_control_side: String,
 }
 
 impl From<SymbolInfo> for base::Market {

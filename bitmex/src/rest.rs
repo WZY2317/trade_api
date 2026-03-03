@@ -423,7 +423,7 @@ impl AccountBase for BitmexRest {
             symbol: BmSymbol(symbol),
             leverage,
         };
-        self.post("position/leverage", &sonic_rs::to_string(&req)?)?;
+        self.post::<()>("position/leverage", &sonic_rs::to_string(&req)?)?;
         Ok(Decimal::MAX)
     }
 

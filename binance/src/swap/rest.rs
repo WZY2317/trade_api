@@ -92,7 +92,7 @@ impl<URL: BnRest> BinanceRest<URL> {
         }
         let body = body_str(resp)?;
         sonic_rs::from_str(&body)
-            .map_err(|err| Error::new(&format!("{method} {path} {query} {err} {body}")))
+            .map_err(|err| Error::new(&format!("{method} {path} {query} {err}")))
     }
 
     #[inline]
