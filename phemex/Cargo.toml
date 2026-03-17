@@ -1,0 +1,37 @@
+[package]
+edition.workspace = true
+license.workspace = true
+name = "phemex"
+rust-version.workspace = true
+version.workspace = true
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[dependencies]
+base64.workspace = true
+chrono.workspace = true
+common.workspace = true
+const-str.workspace = true
+ex_core.workspace = true
+hex.workspace = true
+hmac.workspace = true
+lazy_static = "1.5.0"
+log.workspace = true
+once_cell.workspace = true
+regex = "1.10.5"
+reqwest.workspace = true
+rust_decimal.workspace = true
+rustc-hash.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_plain.workspace = true
+serde_urlencoded.workspace = true
+sha2.workspace = true
+sonic-rs.workspace = true
+tokio = { version = "1", features = ["macros"] }
+ureq.workspace = true
+url.workspace = true
+ws-tool.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,83 @@
+[workspace]
+members = [
+    "ex_core",
+    "codegen",
+    "common",
+    "exchanges",
+    "stat",
+    "gate_swap",
+    "coinex_swap",
+    "binance",
+    "okx",
+    "huobi",
+    "coinw",
+    "bitget",
+    "aevo",
+    "phemex",
+    "aevo",
+    "bybit",
+
+]
+resolver = "2"
+
+[workspace.package]
+edition = "2021"
+license = "Apache-2.0"
+rust-version = "1.73.0"
+version = "1.0.0"
+
+[workspace.dependencies]
+base64 = "0.21.4"
+chrono = { version = "0.4.35", features = ["serde"] }
+common = { path = "common" }
+const-str = { version = "0.5.6", features = ["proc"] }
+ethers = "2.0.*"
+ethers-core = { version = "*" }
+ex_core = { path = "ex_core" }
+hex = "0.4"
+hmac = "0.12.1"
+libc = "0.2.151"
+libsecp256k1 = "0.7.1"
+log = { version = "0.4.20" }
+once_cell = "1.18.0"
+rand = "0.8"
+reqwest = { version = "0.12.3", default-features = false, features = [
+    "json",
+    "deflate",
+    "rustls-tls",
+    "socks",
+] }
+rust_decimal = "1.34"
+rust_decimal_macros = "1.34"
+rustc-hash = "1.1.0"
+rustls = { version = "0.23.11" }
+serde = { version = "1.0.190", features = ["derive"] }
+serde_json = { version = "1.0.108" }
+serde_plain = "1.0.2"
+serde_repr = "0.1"
+serde_urlencoded = "0.7.1"
+sha2 = "0.10.8"
+sonic-rs = "0.3.1"
+spdlog-rs = { version = "0.3", features = ["log", "multi-thread"] }
+time = { version = "0.3.29", features = ["macros", "formatting"] }
+tokio = { version = "1", features = ["net", "sync", "time", "macros"] }
+toml = "0.8"
+ureq = { version = "2.10.0", features = ["json", "socks-proxy"] }
+url = "2.4.1"
+ws-tool = { version = "0.10.5", features = ["async_tls_rustls", "deflate_ng"] }
+
+
+[profile.release]
+#debug = true
+
+[workspace.lints.clippy]
+from_over_into = "allow"
+match_bool = "deny"
+new_without_default = "allow"
+or_fun_call = "deny"
+semicolon_if_nothing_returned = "deny"
+trivially_copy_pass_by_ref = "deny"
+unused_async = "deny"
+wrong_self_convention = "allow"
+
+
