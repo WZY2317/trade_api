@@ -1,4 +1,5 @@
 use super::{model::*, prelude::*};
+use crate::profile::{CLASSIC_API_VERSION, UNIFIED_API_VERSION};
 use crate::swap::rest::swap_path::*;
 use chrono::DateTime;
 use const_str::format as cfmt;
@@ -21,6 +22,7 @@ const CONTENT_TYPE_DATA: &str = "application/json;charset=UTF-8";
 #[derive(Clone)]
 pub struct BitgetSwapRest {
     base_url: Url,
+    unified_base_url: Url,
     pub(crate) client: Agent,
     pub(crate) config: ExConfig,
     product_type: ProductType,
@@ -36,9 +38,7 @@ impl Default for BitgetSwapRest {
     }
 }
 
-const API_VERSION: &str = "/api/v2/";
 const SWAP: &str = "mix";
-pub const API_URL: &str = cfmt!("https://api.bitget.com{API_VERSION}");
 pub(crate) mod bitget_path {
     pub const POST_ORDER: &str = "order/place-order";
     pub const GET_TICKER: &str = "market/ticker";
@@ -106,7 +106,8 @@ fn random_chars(len: usize) -> String {
 
 impl BitgetSwapRest {
     pub fn new(config: ExConfig) -> Self {
-        let base_url = Url::parse(API_URL).unwrap();
+        let base_url = Url::parse("https://api.bitget.com/api/v2/").unwrap();
+        let unified_base_url = Url::parse("https://api.bitget.com/api/v3/").unwrap();
         let product_type = if config.is_testnet {
             ProductType::SusdtFutures
         } else {
@@ -124,6 +125,7 @@ impl BitgetSwapRest {
         log::debug!("terminal_code {terminal_code}");
         Self {
             base_url,
+            unified_base_url,
             client: agent,
             config,
             product_type,
@@ -132,8 +134,14 @@ impl BitgetSwapRest {
         }
     }
 
-    pub fn req<T: serde::de::DeserializeOwned>(
+    pub fn req<T: serde::de::DeserializeOwned>(&self, req: RestReq<'_>) -> Result<T, Error> {
+        self.req_with_api_version(CLASSIC_API_VERSION, &self.base_url, req)
+    }
+
+    pub fn req_with_api_version<T: serde::de::DeserializeOwned>(
         &self,
+        api_version: &'static str,
+        base_url: &Url,
         RestReq {
             method,
             path,
@@ -142,7 +150,7 @@ impl BitgetSwapRest {
             required_auth,
         }: RestReq<'_>,
     ) -> Result<T, Error> {
-        let mut url = self.base_url.join(path)?;
+        let mut url = base_url.join(path)?;
         if !query_string.is_empty() {
             url.set_query(Some(query_string));
         }
@@ -151,7 +159,7 @@ impl BitgetSwapRest {
             let time = common::time_ms().to_string();
             let sign = ex_core::rest_gen_sign(
                 method,
-                API_VERSION,
+                api_version,
                 path,
                 query_string,
                 &body,
@@ -171,6 +179,40 @@ impl BitgetSwapRest {
         let json = rsp.data.get();
         sonic_rs::from_str::<T>(json)
             .map_err(|err| Error::new(&format!("{method} {path} {query_string} {err} {json}")))
+    }
+
+    pub(crate) fn get_signed_unified<T: serde::de::DeserializeOwned>(
+        &self,
+        path: &str,
+        query_string: &str,
+    ) -> Result<T, Error> {
+        self.req_with_api_version::<T>(
+            UNIFIED_API_VERSION,
+            &self.unified_base_url,
+            RestReq {
+                method: "GET",
+                path,
+                query_string,
+                ..Default::default()
+            },
+        )
+    }
+
+    pub(crate) fn post_unified<T: serde::de::DeserializeOwned>(
+        &self,
+        path: &str,
+        body: String,
+    ) -> Result<T, Error> {
+        self.req_with_api_version::<T>(
+            UNIFIED_API_VERSION,
+            &self.unified_base_url,
+            RestReq {
+                method: "POST",
+                path,
+                body,
+                ..Default::default()
+            },
+        )
     }
 
     pub fn req_with_cookie<T: serde::de::DeserializeOwned>(
@@ -465,15 +507,30 @@ impl MarketBase for BitgetSwapRest {
 
 impl AccountBase for BitgetSwapRest {
     fn get_user_id(&self) -> Result<u64, Error> {
+        if self.config.is_unified {
+            let rsp = self.get_signed_unified::<UtaSettingsRsp>("account/settings", "")?;
+            return Ok(rsp.uid);
+        }
         Ok(self.get_signed::<AccountInfoRsp>(ACCOUNT_INFO, "")?.user_id)
     }
     fn get_account(&self) -> Result<Account, Error> {
+        if self.config.is_unified {
+            let rsp = self.get_signed_unified::<UtaAccountRsp>("account/assets", "")?;
+            return Ok(rsp.into_account());
+        }
         let query = serde_urlencoded::to_string(SymbolReq::new(None, Some(self.product_type)))?;
         let resp = self.get_signed::<Vec<AccountRsp>>(SWAP_ACCOUNT, &query)?;
         Ok(AccountRsp::convert(resp))
     }
 
     fn get_positions(&self) -> Result<Vec<Position>, Error> {
+        if self.config.is_unified {
+            let query =
+                serde_urlencoded::to_string(UtaPositionReq::new(None, None, self.product_type))?;
+            let rsp =
+                self.get_signed_unified::<UtaPositionListRsp>("position/current-position", &query)?;
+            return Ok(rsp.list.into_iter().map(Into::into).collect());
+        }
         let pos = self.positions()?;
         Ok(pos.into_iter().map(Into::into).collect())
     }
@@ -505,6 +562,12 @@ impl AccountBase for BitgetSwapRest {
 
     /// return maxNotionalValue 返回当前杠杆倍数下允许的最大名义价值
     fn set_leverage(&self, symbol: Symbol, leverage: u8) -> Result<Decimal, Error> {
+        if self.config.is_unified {
+            let req = UtaSetLeverageReq::new(symbol, leverage, self.product_type);
+            let body = sonic_rs::to_string(&req)?;
+            let _ = self.post_unified::<EmptyRsp>("account/set-leverage", body)?;
+            return Ok(Market::MAX_NOTIONAL);
+        }
         let req = SetLeverageReq::new(symbol, leverage, Some(self.product_type));
         let body = sonic_rs::to_string(&req)?;
         let _ = self.post::<EmptyRsp>(SET_LEVERAGE, body)?;
@@ -513,6 +576,10 @@ impl AccountBase for BitgetSwapRest {
 
     /// 是否双向持仓
     fn is_dual_side(&self) -> Result<bool, Error> {
+        if self.config.is_unified {
+            let rsp = self.get_signed_unified::<UtaSettingsRsp>("account/settings", "")?;
+            return Ok(matches!(rsp.hold_mode, PosMode::Hedge));
+        }
         #[derive(Deserialize)]
         struct Rsp {
             #[serde(rename = "posMode")]
@@ -529,6 +596,12 @@ impl AccountBase for BitgetSwapRest {
 
     /// 设置双向持仓
     fn set_dual_side(&self, in_dual_side: bool) -> Result<(), Error> {
+        if self.config.is_unified {
+            let req = UtaSetHoldModeReq::new(in_dual_side);
+            let body = sonic_rs::to_string(&req)?;
+            let _ = self.post_unified::<EmptyRsp>("account/set-hold-mode", body)?;
+            return Ok(());
+        }
         let req = SetPosModeReq::new(in_dual_side, self.product_type);
         let body = sonic_rs::to_string(&req)?;
         let _ = self.post::<EmptyRsp>(SET_POSITION_MODE, body)?;
@@ -537,6 +610,16 @@ impl AccountBase for BitgetSwapRest {
 
     /// 获取持仓信息(包含全仓/逐仓信息)
     fn get_positions_by_symbol(&self, symbol: Symbol) -> Result<Vec<Position>, Error> {
+        if self.config.is_unified {
+            let query = serde_urlencoded::to_string(UtaPositionReq::new(
+                Some(symbol),
+                None,
+                self.product_type,
+            ))?;
+            let rsp =
+                self.get_signed_unified::<UtaPositionListRsp>("position/current-position", &query)?;
+            return Ok(rsp.list.into_iter().map(Into::into).collect());
+        }
         let req = SymbolReq::new(Some(symbol), Some(self.product_type));
         let query = serde_urlencoded::to_string(req)?;
         let pos = self.get_signed::<Vec<BgPosition>>(SINGLE_POSITION, &query)?;
@@ -562,6 +645,16 @@ impl BitgetSwapRest {
         mut order: Order,
         params: Option<PostOrderParams>,
     ) -> Result<Order, Error> {
+        if self.config.is_unified {
+            let req = UtaPlaceOrderReq::from(&order, self.product_type);
+            let resp =
+                self.post_unified::<UtaOrderRsp>("trade/place-order", sonic_rs::to_string(&req)?)?;
+            order.order_id = resp.order_id;
+            order.custom_order_id = resp.client_oid.or(order.custom_order_id);
+            order.posted_ns = common::time_ns();
+            log::info!("post_order {order:?}");
+            return Ok(order);
+        }
         let req = OrderReq::from(&order, params, Some(self.product_type));
         let resp = self.post::<OrderRsp>(POST_ORDER, sonic_rs::to_string(&req)?)?;
 
@@ -580,6 +673,9 @@ impl OrderBase for BitgetSwapRest {
         params: Option<PostOrderParams>,
     ) -> Result<Order, Error> {
         order.trade_ns = common::time_ns();
+        if self.config.is_unified {
+            return self.post_order_with_api(order, params);
+        }
         if self.config.cookie.is_none() || params.as_ref().is_some_and(|x| x.forbid_cookie) {
             return self.post_order_with_api(order, params);
         }
@@ -605,6 +701,14 @@ impl OrderBase for BitgetSwapRest {
 
     /// 查询订单详情
     fn get_order_by_id(&self, symbol: Symbol, order_id: OrderId) -> Result<Order, Error> {
+        if self.config.is_unified {
+            let req = UtaOrderInfoReq::new(symbol, order_id);
+            let rsp = self.get_signed_unified::<UtaOrderInfoRsp>(
+                "trade/order-info",
+                &serde_urlencoded::to_string(req)?,
+            )?;
+            return Ok(rsp.into());
+        }
         let req = OrderIdReq::new(symbol, order_id, Some(self.product_type));
         let rsp =
             self.get_signed::<OrderDetailRsp>(ORDER_DETAIL, &serde_urlencoded::to_string(req)?)?;
@@ -613,16 +717,38 @@ impl OrderBase for BitgetSwapRest {
 
     /// 获取挂单列表
     fn get_open_orders_by_symbol(&self, symbol: Symbol) -> Result<Vec<Order>, Error> {
+        if self.config.is_unified {
+            let req = UtaPendingOrdersReq::new(Some(symbol), self.product_type);
+            let rsp = self.get_signed_unified::<UtaOrderListRsp>(
+                "trade/unfilled-orders",
+                &serde_urlencoded::to_string(req)?,
+            )?;
+            return Ok(rsp.entrusted_list.into_iter().map(Into::into).collect());
+        }
         self.orders(Some(symbol))
     }
 
     /// 获取挂单列表
     fn get_open_orders(&self) -> Result<Vec<Order>, Error> {
+        if self.config.is_unified {
+            let req = UtaPendingOrdersReq::new(None, self.product_type);
+            let rsp = self.get_signed_unified::<UtaOrderListRsp>(
+                "trade/unfilled-orders",
+                &serde_urlencoded::to_string(req)?,
+            )?;
+            return Ok(rsp.entrusted_list.into_iter().map(Into::into).collect());
+        }
         self.orders(None)
     }
 
     /// 撤销订单
     fn cancel_order(&self, symbol: Symbol, order_id: OrderId) -> Result<(), Error> {
+        if self.config.is_unified {
+            let req = UtaCancelOrderReq::new(symbol, order_id, self.product_type);
+            let _ =
+                self.post_unified::<EmptyRsp>("trade/cancel-order", sonic_rs::to_string(&req)?)?;
+            return Ok(());
+        }
         let req = OrderIdReq::new(symbol, order_id, Some(self.product_type));
         let _ = self.post::<EmptyRsp>(CANCEL_ORDER, sonic_rs::to_string(&req)?)?;
         Ok(())
@@ -630,6 +756,12 @@ impl OrderBase for BitgetSwapRest {
 
     /// 修改订单
     fn amend_order(&self, order: &Order) -> Result<(), Error> {
+        if self.config.is_unified {
+            let req = UtaAmendOrderReq::from(order, self.product_type);
+            let _ =
+                self.post_unified::<EmptyRsp>("trade/modify-order", sonic_rs::to_string(&req)?)?;
+            return Ok(());
+        }
         let req = AmendOrderReq::from(order, Some(self.product_type));
         let _ = self.post::<EmptyRsp>(MODIFY_ORDER, sonic_rs::to_string(&req)?)?;
         Ok(())
@@ -640,6 +772,7 @@ impl OrderBase for BitgetSwapRest {
 #[derive(Clone)]
 pub struct BgSwapAsyncRest {
     base_url: Url,
+    unified_base_url: Url,
     pub(crate) client: Client,
     pub(crate) config: ExConfig,
     product_type: ProductType,
@@ -650,7 +783,8 @@ pub struct BgSwapAsyncRest {
 
 impl BgSwapAsyncRest {
     pub fn new(config: ExConfig) -> Self {
-        let base_url = Url::parse(API_URL).unwrap();
+        let base_url = Url::parse("https://api.bitget.com/api/v2/").unwrap();
+        let unified_base_url = Url::parse("https://api.bitget.com/api/v3/").unwrap();
         let terminal_code = if let Some(code) = config.terminal_code.clone() {
             code
         } else {
@@ -659,6 +793,7 @@ impl BgSwapAsyncRest {
         log::debug!("terminal_code {terminal_code}");
         Self {
             base_url,
+            unified_base_url,
             client: new_async_rest_client(None, config.proxy.as_deref()),
             product_type: if config.is_testnet {
                 ProductType::SusdtFutures
@@ -680,7 +815,30 @@ impl BgSwapAsyncRest {
         body: &str,
         required_auth: bool,
     ) -> Result<T, Error> {
-        let mut url = self.base_url.join(path)?;
+        self.req_with_api_version(
+            CLASSIC_API_VERSION,
+            &self.base_url,
+            method,
+            path,
+            query_string,
+            body,
+            required_auth,
+        )
+        .await
+    }
+
+    #[inline]
+    pub async fn req_with_api_version<T: DeserializeOwned>(
+        &self,
+        api_version: &'static str,
+        base_url: &Url,
+        method: Method,
+        path: &'static str,
+        query_string: &str,
+        body: &str,
+        required_auth: bool,
+    ) -> Result<T, Error> {
+        let mut url = base_url.join(path)?;
         if !query_string.is_empty() {
             url.set_query(Some(query_string));
         }
@@ -689,7 +847,7 @@ impl BgSwapAsyncRest {
             let time = common::time_ms().to_string();
             let sign = ex_core::rest_gen_sign(
                 method.as_str(),
-                API_VERSION,
+                api_version,
                 path,
                 query_string,
                 body,
@@ -732,6 +890,25 @@ impl BgSwapAsyncRest {
     }
 
     #[inline]
+    pub async fn get_signed_unified<P: Serialize, RSP: DeserializeOwned>(
+        &self,
+        path: &'static str,
+        params: P,
+    ) -> Result<RSP, Error> {
+        let query = serde_urlencoded::to_string(params)?;
+        self.req_with_api_version(
+            UNIFIED_API_VERSION,
+            &self.unified_base_url,
+            Method::GET,
+            path,
+            &query,
+            "",
+            true,
+        )
+        .await
+    }
+
+    #[inline]
     pub async fn get<P: Serialize, R: DeserializeOwned>(
         &self,
         path: &'static str,
@@ -760,6 +937,24 @@ impl BgSwapAsyncRest {
         self.req(Method::POST, path, "", &body, true).await
     }
 
+    #[inline]
+    pub async fn post_unified<RSP: DeserializeOwned>(
+        &self,
+        path: &'static str,
+        body: String,
+    ) -> Result<RSP, Error> {
+        self.req_with_api_version(
+            UNIFIED_API_VERSION,
+            &self.unified_base_url,
+            Method::POST,
+            path,
+            "",
+            &body,
+            true,
+        )
+        .await
+    }
+
     async fn tickers(&self) -> Result<Vec<TickerRsp>, Error> {
         let req = BaseSymbolReq::new(None, Some(self.product_type));
         self.get(GET_TICKERS, &req).await
@@ -775,6 +970,19 @@ impl BgSwapAsyncRest {
         mut order: Order,
         params: Option<PostOrderParams>,
     ) -> Result<Order, Error> {
+        if self.config.is_unified {
+            let req = UtaPlaceOrderReq::from(&order, self.product_type);
+            let resp = self
+                .post_unified::<UtaOrderRsp>("trade/place-order", sonic_rs::to_string(&req)?)
+                .await?;
+
+            order.posted_ns = common::time_ns();
+            order.order_id = resp.order_id;
+            order.custom_order_id = resp.client_oid.or(order.custom_order_id);
+
+            log::info!("post_order {order:?}");
+            return Ok(order);
+        }
         let req = OrderReq::from(&order, params, Some(self.product_type));
         let resp = self
             .post::<OrderRsp>(POST_ORDER, sonic_rs::to_string(&req)?)
@@ -797,6 +1005,14 @@ impl BgSwapAsyncRest {
     }
 
     async fn orders(&self, symbol: Option<Symbol>) -> Result<Vec<Order>, Error> {
+        if self.config.is_unified {
+            let req = UtaPendingOrdersReq::new(symbol, self.product_type);
+            let rsp: UtaOrderListRsp = self
+                .get_signed_unified("trade/unfilled-orders", req)
+                .await?;
+            log::debug!("orders {:?}", rsp.entrusted_list);
+            return Ok(rsp.entrusted_list.into_iter().map(Into::into).collect());
+        }
         let req = BaseSymbolReq::new(symbol, Some(self.product_type));
         let rsp = self
             .get_signed::<BaseSymbolReq, OrderListRsp>(ORDER_LIST, req)
@@ -893,6 +1109,14 @@ impl AsyncRest for BgSwapAsyncRest {
     }
 
     async fn set_leverage(&self, symbol: Symbol, leverage: u8) -> Result<Decimal, Error> {
+        if self.config.is_unified {
+            let req = UtaSetLeverageReq::new(symbol, leverage, self.product_type);
+            let body = sonic_rs::to_string(&req)?;
+            let _ = self
+                .post_unified::<EmptyRsp>("account/set-leverage", body)
+                .await?;
+            return Ok(Market::MAX_NOTIONAL);
+        }
         let req = SetLeverageReq::new(symbol, leverage, Some(self.product_type));
         let body = sonic_rs::to_string(&req)?;
         let _ = self.post::<EmptyRsp>(SET_LEVERAGE, body).await?;
@@ -934,6 +1158,10 @@ impl AsyncRest for BgSwapAsyncRest {
     }
 
     async fn get_user_id(&self) -> Result<u64, Error> {
+        if self.config.is_unified {
+            let rsp: UtaSettingsRsp = self.get_signed_unified("account/settings", ()).await?;
+            return Ok(rsp.uid);
+        }
         if self.config.cookie.is_some() {
             self.get_user_id_cookie().await
         } else {
@@ -943,12 +1171,23 @@ impl AsyncRest for BgSwapAsyncRest {
     }
 
     async fn get_account(&self) -> Result<Account, Error> {
+        if self.config.is_unified {
+            let rsp: UtaAccountRsp = self.get_signed_unified("account/assets", ()).await?;
+            return Ok(rsp.into_account());
+        }
         let query = SymbolReq::new(None, Some(self.product_type));
         let resp: Vec<AccountRsp> = self.get_signed(SWAP_ACCOUNT, &query).await?;
         Ok(AccountRsp::convert(resp))
     }
 
     async fn get_positions(&self) -> Result<Vec<Position>, Error> {
+        if self.config.is_unified {
+            let query = UtaPositionReq::new(None, None, self.product_type);
+            let rsp: UtaPositionListRsp = self
+                .get_signed_unified("position/current-position", query)
+                .await?;
+            return Ok(rsp.list.into_iter().map(Into::into).collect());
+        }
         let query = SymbolReq::new(None, Some(self.product_type));
         let pos: Vec<BgPosition> = self.get_signed(POSITIONS, &query).await?;
         Ok(pos.into_iter().map(Into::into).collect())
@@ -959,6 +1198,9 @@ impl AsyncRest for BgSwapAsyncRest {
         mut order: Order,
         params: Option<PostOrderParams>,
     ) -> Result<Order, Error> {
+        if self.config.is_unified {
+            return self.post_order_with_api(order, params).await;
+        }
         if self.config.cookie.is_none() || params.as_ref().is_some_and(|x| x.forbid_cookie) {
             return self.post_order_with_api(order, params.clone()).await;
         }
@@ -1004,6 +1246,10 @@ impl AsyncRest for BgSwapAsyncRest {
     }
 
     async fn is_dual_side(&self) -> Result<bool, Error> {
+        if self.config.is_unified {
+            let rsp: UtaSettingsRsp = self.get_signed_unified("account/settings", ()).await?;
+            return Ok(matches!(rsp.hold_mode, PosMode::Hedge));
+        }
         #[derive(Deserialize)]
         struct Rsp {
             #[serde(rename = "posMode")]
@@ -1019,6 +1265,11 @@ impl AsyncRest for BgSwapAsyncRest {
 
     // https://www.bitget.com/api-doc/contract/trade/Get-Order-Details
     async fn get_order(&self, symbol: Symbol, order_id: OrderId<'_>) -> Result<Order, Error> {
+        if self.config.is_unified {
+            let params = UtaOrderInfoReq::new(symbol, order_id);
+            let rsp: UtaOrderInfoRsp = self.get_signed_unified("trade/order-info", params).await?;
+            return Ok(rsp.into());
+        }
         let params = GetOrderParam {
             symbol: BgSymbol::new(symbol, false),
             product_type: self.product_type,
@@ -1028,8 +1279,28 @@ impl AsyncRest for BgSwapAsyncRest {
         Ok(rsp.into())
     }
 
+    async fn cancel_order(&self, symbol: Symbol, order_id: OrderId<'_>) -> Result<(), Error> {
+        if self.config.is_unified {
+            let params = UtaCancelOrderReq::new(symbol, order_id, self.product_type);
+            let _: EmptyRsp = self
+                .post_unified("trade/cancel-order", sonic_rs::to_string(&params)?)
+                .await?;
+            return Ok(());
+        }
+        let req = OrderIdReq::new(symbol, order_id, Some(self.product_type));
+        let _: EmptyRsp = self.post(CANCEL_ORDER, sonic_rs::to_string(&req)?).await?;
+        Ok(())
+    }
+
     // https://www.bitget.com/api-doc/contract/trade/Cancel-All-Orders
     async fn cancel_all_orders(&self, symbol: Symbol) -> Result<(), Error> {
+        if self.config.is_unified {
+            let params = UtaPendingOrdersReq::new(Some(symbol), self.product_type);
+            let _: RawValue = self
+                .post_unified("trade/cancel-all-orders", sonic_rs::to_string(&params)?)
+                .await?;
+            return Ok(());
+        }
         let params = BaseSymbolReq::new(Some(symbol), Some(self.product_type));
         let _: RawValue = self
             .post("mix/order/cancel-all-orders", sonic_rs::to_string(&params)?)

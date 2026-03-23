@@ -43,7 +43,7 @@ impl AsyncWs for BgSpotAsyncWs {
     }
 
     fn ws_uri(&self) -> ws_tool::http::Uri {
-        ws_uri(self.config.key.is_empty())
+        ws_uri(&self.config, !self.config.key.is_empty())
     }
 
     async fn subscribe(
@@ -229,7 +229,7 @@ pub struct BitgetSpotWs {
 
 impl BitgetSpotWs {
     pub fn new(config: ExConfig) -> Self {
-        let uri = ws_uri(config.key.is_empty());
+        let uri = ws_uri(&config, !config.key.is_empty());
         Self {
             callbacks: Callbacks::default(),
             uri,

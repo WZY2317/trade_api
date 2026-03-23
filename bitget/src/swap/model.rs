@@ -239,6 +239,28 @@ pub enum ProductType {
     Spot,
 }
 
+impl ProductType {
+    pub const fn uta_category(self) -> UtaCategory {
+        match self {
+            Self::CoinFutures => UtaCategory::CoinFutures,
+            Self::UsdtFutures | Self::SusdtFutures => UtaCategory::UsdtFutures,
+            Self::UsdcFutures => UtaCategory::UsdcFutures,
+            Self::ScoinFutures => UtaCategory::CoinFutures,
+            Self::Spot => UtaCategory::Spot,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy)]
+#[serde(rename_all = "SCREAMING-KEBAB-CASE")]
+pub enum UtaCategory {
+    Spot,
+    Margin,
+    UsdtFutures,
+    CoinFutures,
+    UsdcFutures,
+}
+
 #[derive(Serialize, Debug, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct BaseSymbolReq {
@@ -435,6 +457,257 @@ impl AccountRsp {
     }
 }
 
+#[derive(Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct UtaAccountAssetRsp {
+    pub coin: String,
+    pub balance: Decimal,
+    pub available: Decimal,
+    pub locked: Decimal,
+    pub equity: Decimal,
+    pub usd_value: Decimal,
+}
+
+impl Into<Asset> for UtaAccountAssetRsp {
+    fn into(self) -> Asset {
+        Asset {
+            asset: self.coin,
+            balance: self.balance,
+            available_balance: self.available,
+            frozen_balance: self.locked,
+            unrealized_pnl: Decimal::ZERO,
+        }
+    }
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct UtaAccountRsp {
+    pub total_equity: Decimal,
+    pub unrealised_pn_l: Decimal,
+    pub coin: Vec<UtaAccountAssetRsp>,
+}
+
+impl UtaAccountRsp {
+    pub fn into_account(self) -> Account {
+        let mut account = Account {
+            exchange: EXCHANGE,
+            balance: self.total_equity,
+            margin_balance: self.total_equity,
+            unrealized_pnl: self.unrealised_pn_l,
+            ..Default::default()
+        };
+        if let Some(usdt) = self
+            .coin
+            .iter()
+            .find(|asset| asset.coin.eq_ignore_ascii_case(USDT))
+        {
+            account.available_balance = usdt.available;
+            account.frozen_balance = usdt.locked;
+            account.max_withdraw = usdt.available;
+        }
+        account.assets = self.coin.into_iter().map(Into::into).collect();
+        account
+    }
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct UtaSettingsRsp {
+    #[serde(deserialize_with = "de_from_str")]
+    pub uid: u64,
+    pub hold_mode: PosMode,
+}
+
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct UtaPositionReq {
+    pub category: UtaCategory,
+    pub symbol: Option<BgSymbol>,
+    pub pos_side: Option<BgPosSide>,
+}
+
+impl UtaPositionReq {
+    pub fn new(
+        symbol: Option<Symbol>,
+        pos_side: Option<PosSide>,
+        product_type: ProductType,
+    ) -> Self {
+        Self {
+            category: product_type.uta_category(),
+            symbol: symbol.map(|symbol| BgSymbol::new(symbol, false)),
+            pos_side: pos_side.map(Into::into),
+        }
+    }
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct UtaPositionListRsp {
+    pub list: Vec<UtaPositionRsp>,
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct UtaPositionRsp {
+    pub symbol: BgSymbol,
+    pub margin_coin: String,
+    pub hold_mode: PosMode,
+    pub pos_side: BgPosSide,
+    pub margin_mode: MgnMode,
+    pub total: Decimal,
+    #[serde(deserialize_with = "de_from_str")]
+    pub leverage: u8,
+    pub avg_price: Decimal,
+    pub unrealised_pn_l: Decimal,
+    pub liquidation_price: Decimal,
+    pub mark_price: Decimal,
+    pub position_balance: Decimal,
+}
+
+impl From<UtaPositionRsp> for Position {
+    fn from(v: UtaPositionRsp) -> Self {
+        let prefix_mul = v.symbol.prefix_mul;
+        Self {
+            exchange: EXCHANGE,
+            symbol: v.symbol.into(),
+            position_side: v.pos_side.to_pos_side(v.total.is_sign_positive()),
+            leverage: v.leverage,
+            entry_price: prefix_mul.price2base(v.avg_price),
+            position_amt: prefix_mul.qty2base(v.total),
+            unrealized_profit: v.unrealised_pn_l,
+            maint_margin: v.position_balance,
+            isolated: matches!(v.margin_mode, MgnMode::Isolated),
+            mark_price: prefix_mul.price2base(v.mark_price),
+            liq_price: Some(prefix_mul.price2base(v.liquidation_price)),
+            adl: 0,
+            initial_margin: v.position_balance,
+            open_time: Default::default(),
+            tp_price: None,
+            sl_price: None,
+        }
+    }
+}
+
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct UtaSetLeverageReq {
+    pub category: UtaCategory,
+    pub symbol: BgSymbol,
+    pub leverage: u8,
+}
+
+impl UtaSetLeverageReq {
+    pub fn new(symbol: Symbol, leverage: u8, product_type: ProductType) -> Self {
+        Self {
+            category: product_type.uta_category(),
+            symbol: BgSymbol::new(symbol, false),
+            leverage,
+        }
+    }
+}
+
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct UtaSetHoldModeReq {
+    pub hold_mode: PosMode,
+}
+
+impl UtaSetHoldModeReq {
+    pub fn new(in_dual_side: bool) -> Self {
+        Self {
+            hold_mode: PosMode::new(in_dual_side),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+pub enum UtaOrderType {
+    Limit,
+    Market,
+}
+
+impl From<OrderType> for UtaOrderType {
+    fn from(value: OrderType) -> Self {
+        match value {
+            OrderType::Limit => Self::Limit,
+            OrderType::Market => Self::Market,
+        }
+    }
+}
+
+impl From<UtaOrderType> for OrderType {
+    fn from(value: UtaOrderType) -> Self {
+        match value {
+            UtaOrderType::Limit => Self::Limit,
+            UtaOrderType::Market => Self::Market,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+pub enum UtaTimeInForce {
+    Ioc,
+    Fok,
+    Gtc,
+    PostOnly,
+}
+
+impl From<TimeInForce> for UtaTimeInForce {
+    fn from(value: TimeInForce) -> Self {
+        match value {
+            TimeInForce::IOC => Self::Ioc,
+            TimeInForce::FOK => Self::Fok,
+            TimeInForce::GTC => Self::Gtc,
+            TimeInForce::MakerOnly => Self::PostOnly,
+        }
+    }
+}
+
+impl From<UtaTimeInForce> for TimeInForce {
+    fn from(value: UtaTimeInForce) -> Self {
+        match value {
+            UtaTimeInForce::Ioc => Self::IOC,
+            UtaTimeInForce::Fok => Self::FOK,
+            UtaTimeInForce::Gtc => Self::GTC,
+            UtaTimeInForce::PostOnly => Self::MakerOnly,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(rename_all = "snake_case")]
+pub enum UtaOrderState {
+    Live,
+    New,
+    PartiallyFilled,
+    Filled,
+    Cancelled,
+}
+
+impl From<UtaOrderState> for OrderState {
+    fn from(value: UtaOrderState) -> Self {
+        match value {
+            UtaOrderState::Live | UtaOrderState::New => Self::New,
+            UtaOrderState::PartiallyFilled => Self::PartiallyFilled,
+            UtaOrderState::Filled => Self::Filled,
+            UtaOrderState::Cancelled => Self::Cancelled,
+        }
+    }
+}
+
+impl From<UtaOrderState> for ExecutionType {
+    fn from(value: UtaOrderState) -> Self {
+        match value {
+            UtaOrderState::Live | UtaOrderState::New => Self::New,
+            UtaOrderState::PartiallyFilled | UtaOrderState::Filled => Self::Trade,
+            UtaOrderState::Cancelled => Self::Canceled,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 pub enum BgTimeInForce {
     #[default]
@@ -490,7 +763,7 @@ pub enum TradeSide {
 }
 impl TradeSide {
     /// 双向持仓模式空仓无论是开仓还是平仓 side都是sell, 所以需要转换
-    fn side(self, pos_side: BgPosSide) -> Side {
+    pub(crate) fn side(self, pos_side: BgPosSide) -> Side {
         match self {
             Self::open => match pos_side {
                 BgPosSide::Long => Side::Buy,
@@ -1402,6 +1675,188 @@ impl<'a> OrderIdReq<'a> {
             order_id,
         }
     }
+}
+
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct UtaPlaceOrderReq {
+    pub category: UtaCategory,
+    pub symbol: BgSymbol,
+    pub side: Side,
+    pub order_type: UtaOrderType,
+    pub force: UtaTimeInForce,
+    pub qty: Decimal,
+    pub price: Option<Decimal>,
+    pub reduce_only: String,
+    pub pos_side: BgPosSide,
+    pub margin_mode: &'static str,
+    pub client_oid: Option<String>,
+}
+
+impl UtaPlaceOrderReq {
+    pub fn from(order: &Order, product_type: ProductType) -> Self {
+        let prefix_mul = swap_prefix_mul_by_base(&order.symbol.base);
+        Self {
+            category: product_type.uta_category(),
+            symbol: BgSymbol::new(order.symbol.clone(), false),
+            side: order.side,
+            order_type: order.typ.into(),
+            force: order.time_in_force.into(),
+            qty: prefix_mul.qty2ex(order.amount),
+            price: order.price.map(|price| prefix_mul.price2ex(price)),
+            reduce_only: if order.reduce_only { YES } else { "NO" }.to_string(),
+            pos_side: order.position_side.into(),
+            margin_mode: "crossed",
+            client_oid: order.custom_order_id.clone(),
+        }
+    }
+}
+
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct UtaOrderInfoReq<'a> {
+    pub symbol: BgSymbol,
+    pub order_id: OrderId<'a>,
+}
+
+impl<'a> UtaOrderInfoReq<'a> {
+    pub fn new(symbol: Symbol, order_id: OrderId<'a>) -> Self {
+        Self {
+            symbol: BgSymbol::new(symbol, false),
+            order_id,
+        }
+    }
+}
+
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct UtaPendingOrdersReq {
+    pub category: UtaCategory,
+    pub symbol: Option<BgSymbol>,
+}
+
+impl UtaPendingOrdersReq {
+    pub fn new(symbol: Option<Symbol>, product_type: ProductType) -> Self {
+        Self {
+            category: product_type.uta_category(),
+            symbol: symbol.map(|symbol| BgSymbol::new(symbol, false)),
+        }
+    }
+}
+
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct UtaCancelOrderReq<'a> {
+    pub category: UtaCategory,
+    pub symbol: BgSymbol,
+    pub order_id: OrderId<'a>,
+}
+
+impl<'a> UtaCancelOrderReq<'a> {
+    pub fn new(symbol: Symbol, order_id: OrderId<'a>, product_type: ProductType) -> Self {
+        Self {
+            category: product_type.uta_category(),
+            symbol: BgSymbol::new(symbol, false),
+            order_id,
+        }
+    }
+}
+
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct UtaAmendOrderReq {
+    pub category: UtaCategory,
+    pub symbol: BgSymbol,
+    pub order_id: String,
+    pub new_client_oid: String,
+    pub new_qty: Option<Decimal>,
+    pub new_price: Option<Decimal>,
+}
+
+impl UtaAmendOrderReq {
+    pub fn from(order: &Order, product_type: ProductType) -> Self {
+        let prefix_mul = swap_prefix_mul_by_base(&order.symbol.base);
+        Self {
+            category: product_type.uta_category(),
+            symbol: BgSymbol::new(order.symbol.clone(), false),
+            order_id: order.order_id.clone(),
+            new_client_oid: order
+                .custom_order_id
+                .clone()
+                .unwrap_or_else(|| time_ms().to_string()),
+            new_qty: Some(prefix_mul.qty2ex(order.amount)),
+            new_price: order.price.map(|price| prefix_mul.price2ex(price)),
+        }
+    }
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct UtaOrderRsp {
+    pub order_id: String,
+    pub client_oid: Option<String>,
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct UtaOrderInfoRsp {
+    pub symbol: BgSymbol,
+    pub size: Decimal,
+    pub order_id: String,
+    pub client_oid: String,
+    pub base_volume: Decimal,
+    #[serde(deserialize_with = "de_empty_str_to_default")]
+    pub price_avg: Decimal,
+    #[serde(default)]
+    pub fee: Decimal,
+    #[serde(deserialize_with = "de_empty_str_to_default")]
+    pub price: Decimal,
+    pub order_status: UtaOrderState,
+    pub side: Side,
+    pub force: UtaTimeInForce,
+    pub pos_side: BgPosSide,
+    #[serde(default)]
+    pub quote_volume: Decimal,
+    pub order_type: UtaOrderType,
+    pub trade_side: TradeSide,
+    pub reduce_only: String,
+    #[serde(deserialize_with = "de_from_str")]
+    pub c_time: u64,
+    #[serde(deserialize_with = "de_from_str")]
+    pub u_time: u64,
+}
+
+impl From<UtaOrderInfoRsp> for Order {
+    fn from(value: UtaOrderInfoRsp) -> Self {
+        let prefix_mul = value.symbol.prefix_mul;
+        Self {
+            exchange: EXCHANGE,
+            symbol: value.symbol.into(),
+            side: value.trade_side.side(value.pos_side),
+            price: Some(prefix_mul.price2base(value.price)),
+            amount: prefix_mul.qty2base(value.size),
+            position_side: value.pos_side.to_pos_side(value.size.is_sign_positive()),
+            reduce_only: value.reduce_only.eq_ignore_ascii_case(YES),
+            typ: value.order_type.into(),
+            time_in_force: value.force.into(),
+            order_id: value.order_id,
+            custom_order_id: Some(value.client_oid),
+            state: value.order_status.into(),
+            filled_amount: prefix_mul.qty2base(value.base_volume),
+            avg_price: prefix_mul.price2base(value.price_avg),
+            cum_filled_amount: value.quote_volume,
+            fee: value.fee,
+            posted_ns: value.c_time as i64 * 1_000_000,
+            tick_ns: value.u_time as i64 * 1_000_000,
+            ..Default::default()
+        }
+    }
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct UtaOrderListRsp {
+    pub entrusted_list: Vec<UtaOrderInfoRsp>,
 }
 
 #[derive(Deserialize, Debug, Clone)]

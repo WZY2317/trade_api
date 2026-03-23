@@ -2,6 +2,7 @@
 
 use toml as _;
 
+mod profile;
 mod spot;
 mod swap;
 pub use spot::{
