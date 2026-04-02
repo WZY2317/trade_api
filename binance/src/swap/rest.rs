@@ -575,8 +575,12 @@ impl base::OrderBase for BinanceSwapRest {
         let order_resp: OrderResponse = self.post(PATH_ORDER, &order_request)?;
         order.order_id = order_resp.order_id.to_string();
         order.custom_order_id = Some(order_resp.client_order_id);
-        order.amount = order_resp.executed_qty;
+        order.amount = order_resp.orig_qty;
+        order.price = Some(order_resp.price);
+        order.avg_price = order_resp.avg_price;
+        order.filled_amount = order_resp.executed_qty;
         order.state = order_resp.status.into();
+        order.time_in_force = order_resp.time_in_force.into();
 
         log::info!("post_order {order:?}");
 
@@ -858,8 +862,12 @@ impl AsyncRest for BnSwapAsyncRest {
         let order_resp: OrderResponse = sonic_rs::from_str(rsp.get())?;
         order.order_id = order_resp.order_id.to_string();
         order.custom_order_id = Some(order_resp.client_order_id);
-        order.amount = order_resp.executed_qty;
+        order.amount = order_resp.orig_qty;
+        order.price = Some(order_resp.price);
+        order.avg_price = order_resp.avg_price;
+        order.filled_amount = order_resp.executed_qty;
         order.state = order_resp.status.into();
+        order.time_in_force = order_resp.time_in_force.into();
         Ok(order)
     }
 

@@ -3,7 +3,8 @@ use std::sync::{Arc, Mutex};
 
 use super::*;
 use aevo::ws::AevoWs;
-use bitget::{BgSpotAsyncWs, BitgetSpotWs};
+use bitget::profile::BgWsKind;
+use bitget::{BgSpotAsyncWs, BgSwapAsyncWs, BitgetSpotWs};
 use common::Error;
 use huobi::{AccountHeartbeat, GeneralHeartbeat, HuobiSwapAsyncWs, HuobiSwapWs, HuobiWsType, Pong};
 use log::{error, warn};
@@ -85,7 +86,21 @@ async fn ws_main_loop_inner(ex: Exchange, conf: ExConfig, mut operations: Receiv
         }
         return;
     }
+    if ex == Exchange::BitgetSwap && conf.is_unified {
+        if let Err(e) = bitget_ws_dispatch(ex, conf, operations).await {
+            error!("start {ex} error:{e}");
+        }
+        return;
+    }
     let mut state = new_ws_state(ex, conf.clone());
+    async_ws_state_main_loop(&mut state, &conf, &mut operations).await;
+}
+
+async fn async_ws_state_main_loop(
+    state: &mut AsyncWsImpl,
+    conf: &ExConfig,
+    operations: &mut Receiver<WsOperate>,
+) {
     let uri = state.ws_uri();
     let (mut r, mut w) = reconnect(&uri, conf.proxy.as_deref()).await;
     let mut disconnected = false;
@@ -107,7 +122,7 @@ async fn ws_main_loop_inner(ex: Exchange, conf: ExConfig, mut operations: Receiv
                 connection_cb = Some(cb);
             }
             if let Some(cb) = &mut connection_cb {
-                cb(WebsocketEvent::Disconnected(ex));
+                cb(WebsocketEvent::Disconnected(state.exchange()));
             }
 
             (r, w) = reconnect(&uri, conf.proxy.as_deref()).await;
@@ -118,7 +133,7 @@ async fn ws_main_loop_inner(ex: Exchange, conf: ExConfig, mut operations: Receiv
             }
 
             if let Some(cb) = &mut connection_cb {
-                cb(WebsocketEvent::Connected(ex));
+                cb(WebsocketEvent::Connected(state.exchange()));
             }
 
             disconnected = false;
@@ -137,7 +152,7 @@ async fn ws_main_loop_inner(ex: Exchange, conf: ExConfig, mut operations: Receiv
                     WsOperate::Subscribe(mut x) => {
                         // 订阅的是ws状态，要单独发送连接成功的通知
                         if let Some(mut cb) = x.ws_connection_change_cb.take() {
-                            cb(WebsocketEvent::Connected(ex));
+                            cb(WebsocketEvent::Connected(state.exchange()));
                             connection_cb = Some(cb);
                         };
                         (x, true)
@@ -226,6 +241,166 @@ async fn ws_main_loop_inner(ex: Exchange, conf: ExConfig, mut operations: Receiv
             }
         }
     }
+}
+
+pub async fn bitget_ws_dispatch(
+    ex: Exchange,
+    conf: ExConfig,
+    mut operations: Receiver<WsOperate>,
+) -> Result<(), Error> {
+    let (public_tx, mut public_rx) = tokio::sync::mpsc::channel::<WsOperate>(10);
+    let (pri_tx, mut pri_rx) = tokio::sync::mpsc::channel::<WsOperate>(10);
+
+    let conf = Arc::new(conf);
+
+    let public_tx_clone = public_tx.clone();
+    tokio::spawn({
+        let conf_clone = conf.clone();
+        async move {
+            loop {
+                if let Some(WsOperate::Subscribe(sub)) = public_rx.recv().await {
+                    public_tx_clone
+                        .send(WsOperate::Subscribe(sub))
+                        .await
+                        .unwrap();
+                    let mut state = AsyncWsImpl::BgSwap(BgSwapAsyncWs::new_with_kind(
+                        ex,
+                        conf_clone.as_ref().clone(),
+                        BgWsKind::Public,
+                    ));
+                    async_ws_state_main_loop(&mut state, &conf_clone, &mut public_rx).await;
+                    break;
+                }
+            }
+            warn!("bitget public_rx.recv() end");
+        }
+    });
+
+    let pri_tx_clone = pri_tx.clone();
+    tokio::spawn({
+        let conf_clone = conf.clone();
+        async move {
+            loop {
+                if let Some(WsOperate::Subscribe(sub)) = pri_rx.recv().await {
+                    pri_tx_clone.send(WsOperate::Subscribe(sub)).await.unwrap();
+                    let mut state = AsyncWsImpl::BgSwap(BgSwapAsyncWs::new_with_kind(
+                        ex,
+                        conf_clone.as_ref().clone(),
+                        BgWsKind::Private,
+                    ));
+                    async_ws_state_main_loop(&mut state, &conf_clone, &mut pri_rx).await;
+                    break;
+                }
+            }
+            warn!("bitget pri_rx.recv() end");
+        }
+    });
+
+    while let Some(op) = operations.recv().await {
+        match op {
+            WsOperate::Subscribe(mut sub) => {
+                let has_public = sub.book_ticker_cb.is_some()
+                    || sub.mark_price_cb.is_some()
+                    || sub.funding_rate_cb.is_some()
+                    || sub.single_trade_update_cb.is_some();
+                let has_private = sub.order_update_cb.is_some()
+                    || sub.execution_update_cb.is_some()
+                    || sub.trade_lite_update_cb.is_some()
+                    || sub.pos_update_cb.is_some();
+
+                if has_public {
+                    let public_sub = Subscribe {
+                        book_ticker_cb: std::mem::take(&mut sub.book_ticker_cb),
+                        funding_rate_cb: std::mem::take(&mut sub.funding_rate_cb),
+                        mark_price_cb: std::mem::take(&mut sub.mark_price_cb),
+                        single_trade_update_cb: std::mem::take(&mut sub.single_trade_update_cb),
+                        symbols: sub.symbols.clone(),
+                        is_all_symbol: sub.is_all_symbol,
+                        ..Default::default()
+                    };
+                    public_tx.send(WsOperate::Subscribe(public_sub)).await?;
+                }
+
+                if has_private || (!has_public && sub.ws_connection_change_cb.is_some()) {
+                    let private_sub = Subscribe {
+                        ws_connection_change_cb: sub.ws_connection_change_cb.take(),
+                        order_update_cb: std::mem::take(&mut sub.order_update_cb),
+                        execution_update_cb: std::mem::take(&mut sub.execution_update_cb),
+                        trade_lite_update_cb: std::mem::take(&mut sub.trade_lite_update_cb),
+                        pos_update_cb: std::mem::take(&mut sub.pos_update_cb),
+                        symbols: sub.symbols.clone(),
+                        is_all_symbol: sub.is_all_symbol,
+                        ..Default::default()
+                    };
+                    pri_tx.send(WsOperate::Subscribe(private_sub)).await?;
+                } else if sub.ws_connection_change_cb.is_some() {
+                    let public_sub = Subscribe {
+                        ws_connection_change_cb: sub.ws_connection_change_cb.take(),
+                        symbols: sub.symbols.clone(),
+                        is_all_symbol: sub.is_all_symbol,
+                        ..Default::default()
+                    };
+                    public_tx.send(WsOperate::Subscribe(public_sub)).await?;
+                }
+            }
+            WsOperate::Unsubscribe(mut sub) => {
+                let has_public = sub.book_ticker_cb.is_some()
+                    || sub.mark_price_cb.is_some()
+                    || sub.funding_rate_cb.is_some()
+                    || sub.single_trade_update_cb.is_some();
+                let has_private = sub.order_update_cb.is_some()
+                    || sub.execution_update_cb.is_some()
+                    || sub.trade_lite_update_cb.is_some()
+                    || sub.pos_update_cb.is_some();
+
+                if has_public {
+                    let public_sub = Subscribe {
+                        book_ticker_cb: std::mem::take(&mut sub.book_ticker_cb),
+                        funding_rate_cb: std::mem::take(&mut sub.funding_rate_cb),
+                        mark_price_cb: std::mem::take(&mut sub.mark_price_cb),
+                        single_trade_update_cb: std::mem::take(&mut sub.single_trade_update_cb),
+                        symbols: sub.symbols.clone(),
+                        is_all_symbol: sub.is_all_symbol,
+                        ..Default::default()
+                    };
+                    public_tx.send(WsOperate::Unsubscribe(public_sub)).await?;
+                }
+
+                if has_private {
+                    let private_sub = Subscribe {
+                        order_update_cb: std::mem::take(&mut sub.order_update_cb),
+                        execution_update_cb: std::mem::take(&mut sub.execution_update_cb),
+                        trade_lite_update_cb: std::mem::take(&mut sub.trade_lite_update_cb),
+                        pos_update_cb: std::mem::take(&mut sub.pos_update_cb),
+                        symbols: sub.symbols.clone(),
+                        is_all_symbol: sub.is_all_symbol,
+                        ..Default::default()
+                    };
+                    pri_tx.send(WsOperate::Unsubscribe(private_sub)).await?;
+                }
+            }
+            WsOperate::Reconnect => {
+                public_tx.send(WsOperate::Reconnect).await?;
+                pri_tx.send(WsOperate::Reconnect).await?;
+            }
+            WsOperate::GetLastMsgTime(s) => {
+                let (tx1, rx1) = oneshot::channel();
+                let (tx2, rx2) = oneshot::channel();
+                let _ = public_tx.send(WsOperate::GetLastMsgTime(tx1)).await;
+                let _ = pri_tx.send(WsOperate::GetLastMsgTime(tx2)).await;
+                let mut max_time = 0;
+                if let Ok(time) = rx1.await {
+                    max_time = max_time.max(time);
+                }
+                if let Ok(time) = rx2.await {
+                    max_time = max_time.max(time);
+                }
+                s.send(max_time).unwrap();
+            }
+        }
+    }
+    warn!("bitget operations.recv() EOF");
+    Ok(())
 }
 
 fn new_ws_state(ex: Exchange, conf: ExConfig) -> AsyncWsImpl {
@@ -359,11 +534,15 @@ pub async fn huobi_ws_dispatch(
                     baseline_tx.send(op).await?;
                 }
                 if sub.order_update_cb.is_some()
+                    || sub.execution_update_cb.is_some()
+                    || sub.trade_lite_update_cb.is_some()
                     || sub.pos_update_cb.is_some()
                     || sub.funding_rate_cb.is_some()
                 {
                     let sub = Subscribe {
                         order_update_cb: std::mem::take(&mut sub.order_update_cb),
+                        execution_update_cb: std::mem::take(&mut sub.execution_update_cb),
+                        trade_lite_update_cb: std::mem::take(&mut sub.trade_lite_update_cb),
                         pos_update_cb: std::mem::take(&mut sub.pos_update_cb),
                         funding_rate_cb: std::mem::take(&mut sub.funding_rate_cb),
                         symbols: sub.symbols.clone(),
@@ -409,11 +588,15 @@ pub async fn huobi_ws_dispatch(
                 }
 
                 if sub.order_update_cb.is_some()
+                    || sub.execution_update_cb.is_some()
+                    || sub.trade_lite_update_cb.is_some()
                     || sub.pos_update_cb.is_some()
                     || sub.funding_rate_cb.is_some()
                 {
                     let sub = Subscribe {
                         order_update_cb: std::mem::take(&mut sub.order_update_cb),
+                        execution_update_cb: std::mem::take(&mut sub.execution_update_cb),
+                        trade_lite_update_cb: std::mem::take(&mut sub.trade_lite_update_cb),
                         pos_update_cb: std::mem::take(&mut sub.pos_update_cb),
                         funding_rate_cb: std::mem::take(&mut sub.funding_rate_cb),
                         symbols: sub.symbols.clone(),
@@ -698,6 +881,30 @@ impl AsyncWebsocket {
         let mut subscribe = self.subscribe.try_lock().unwrap();
         subscribe.order_update_cb = Some(OrderCallback::Async(Box::new(move |x| Box::pin(f(x)))));
 
+        subscribe.symbols = symbols;
+    }
+
+    pub fn subscribe_execution<F, Fut>(&self, symbols: Vec<Symbol>, f: F)
+    where
+        F: Fn(Execution) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        self.validate_symbols(&symbols);
+        let mut subscribe = self.subscribe.try_lock().unwrap();
+        subscribe.execution_update_cb =
+            Some(ExecutionCallback::Async(Box::new(move |x| Box::pin(f(x)))));
+        subscribe.symbols = symbols;
+    }
+
+    pub fn subscribe_trade_lite<F, Fut>(&self, symbols: Vec<Symbol>, f: F)
+    where
+        F: Fn(Execution) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        self.validate_symbols(&symbols);
+        let mut subscribe = self.subscribe.try_lock().unwrap();
+        subscribe.trade_lite_update_cb =
+            Some(ExecutionCallback::Async(Box::new(move |x| Box::pin(f(x)))));
         subscribe.symbols = symbols;
     }
 

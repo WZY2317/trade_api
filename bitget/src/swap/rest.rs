@@ -599,7 +599,7 @@ impl AccountBase for BitgetSwapRest {
         if self.config.is_unified {
             let req = UtaSetHoldModeReq::new(in_dual_side);
             let body = sonic_rs::to_string(&req)?;
-            let _ = self.post_unified::<EmptyRsp>("account/set-hold-mode", body)?;
+            let _ = self.post_unified::<String>("account/set-hold-mode", body)?;
             return Ok(());
         }
         let req = SetPosModeReq::new(in_dual_side, self.product_type);
@@ -646,7 +646,7 @@ impl BitgetSwapRest {
         params: Option<PostOrderParams>,
     ) -> Result<Order, Error> {
         if self.config.is_unified {
-            let req = UtaPlaceOrderReq::from(&order, self.product_type);
+            let req = UtaPlaceOrderReq::from(&order, params.clone(), self.product_type);
             let resp =
                 self.post_unified::<UtaOrderRsp>("trade/place-order", sonic_rs::to_string(&req)?)?;
             order.order_id = resp.order_id;
@@ -723,7 +723,7 @@ impl OrderBase for BitgetSwapRest {
                 "trade/unfilled-orders",
                 &serde_urlencoded::to_string(req)?,
             )?;
-            return Ok(rsp.entrusted_list.into_iter().map(Into::into).collect());
+            return Ok(rsp.into_orders().into_iter().map(Into::into).collect());
         }
         self.orders(Some(symbol))
     }
@@ -736,7 +736,7 @@ impl OrderBase for BitgetSwapRest {
                 "trade/unfilled-orders",
                 &serde_urlencoded::to_string(req)?,
             )?;
-            return Ok(rsp.entrusted_list.into_iter().map(Into::into).collect());
+            return Ok(rsp.into_orders().into_iter().map(Into::into).collect());
         }
         self.orders(None)
     }
@@ -971,16 +971,17 @@ impl BgSwapAsyncRest {
         params: Option<PostOrderParams>,
     ) -> Result<Order, Error> {
         if self.config.is_unified {
-            let req = UtaPlaceOrderReq::from(&order, self.product_type);
+            let req = UtaPlaceOrderReq::from(&order, params.clone(), self.product_type);
+            let body = sonic_rs::to_string(&req)?;
             let resp = self
-                .post_unified::<UtaOrderRsp>("trade/place-order", sonic_rs::to_string(&req)?)
+                .post_unified::<UtaOrderRsp>("trade/place-order", body)
                 .await?;
 
             order.posted_ns = common::time_ns();
             order.order_id = resp.order_id;
             order.custom_order_id = resp.client_oid.or(order.custom_order_id);
 
-            log::info!("post_order {order:?}");
+            // log::info!("post_order {order:?}");
             return Ok(order);
         }
         let req = OrderReq::from(&order, params, Some(self.product_type));
@@ -1010,8 +1011,9 @@ impl BgSwapAsyncRest {
             let rsp: UtaOrderListRsp = self
                 .get_signed_unified("trade/unfilled-orders", req)
                 .await?;
-            log::debug!("orders {:?}", rsp.entrusted_list);
-            return Ok(rsp.entrusted_list.into_iter().map(Into::into).collect());
+            let orders = rsp.into_orders();
+            log::debug!("orders {:?}", orders);
+            return Ok(orders.into_iter().map(Into::into).collect());
         }
         let req = BaseSymbolReq::new(symbol, Some(self.product_type));
         let rsp = self
@@ -1297,7 +1299,7 @@ impl AsyncRest for BgSwapAsyncRest {
         if self.config.is_unified {
             let params = UtaPendingOrdersReq::new(Some(symbol), self.product_type);
             let _: RawValue = self
-                .post_unified("trade/cancel-all-orders", sonic_rs::to_string(&params)?)
+                .post_unified("trade/cancel-symbol-order", sonic_rs::to_string(&params)?)
                 .await?;
             return Ok(());
         }

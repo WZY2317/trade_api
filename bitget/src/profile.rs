@@ -1,7 +1,7 @@
 use ex_core::ExConfig;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum BgWsKind {
+pub enum BgWsKind {
     Public,
     Private,
 }

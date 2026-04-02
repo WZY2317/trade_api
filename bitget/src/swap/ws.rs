@@ -2,13 +2,15 @@ use common::{err, Error};
 use rustc_hash::{FxHashMap, FxHashSet};
 use sonic_rs::from_str;
 use std::collections::HashSet;
+use std::str::FromStr;
 use ws_tool::frame::OpCode;
 
 use super::{model::ProductType, prelude::*, BgSymbol};
 use crate::profile::{bg_ws_url, BgWsKind};
 use crate::swap::{
     model::{
-        BgPosSide, BgPosition, MgnMode, OrderDetailWs, PosMode, TickerRsp, TradeRsp, TradeSide,
+        swap_prefix_mul_by_base, BgPosSide, BgPosition, MgnMode, OrderDetailWs, PosMode, TickerRsp,
+        TradeRsp, TradeSide,
     },
     DepthRsp, PlanOrderWs,
 };
@@ -30,11 +32,12 @@ pub enum WsEvent {
 
 pub struct BitgetSwapWs {
     callbacks: Callbacks,
-    uri: ws_tool::http::Uri,
     config: ExConfig,
     subscribes: WsSubRequest,
+    uta_public_subscribes: UtaWsSubRequest,
     uta_subscribes: UtaWsSubRequest,
     inst_type: ProductType,
+    uta_order_filled_amounts: FxHashMap<String, Decimal>,
 }
 
 impl Default for BitgetSwapWs {
@@ -54,7 +57,6 @@ pub fn ws_uri(config: &ExConfig, use_private: bool) -> ws_tool::http::Uri {
 
 impl BitgetSwapWs {
     pub fn new(config: ExConfig) -> Self {
-        let uri = ws_uri(&config, !config.key.is_empty());
         let inst_type = if config.is_testnet {
             ProductType::SusdtFutures
         } else {
@@ -62,9 +64,12 @@ impl BitgetSwapWs {
         };
         Self {
             callbacks: Callbacks::default(),
-            uri,
             config,
             subscribes: WsSubRequest {
+                op: WsEvent::Subscribe,
+                args: FxHashSet::default(),
+            },
+            uta_public_subscribes: UtaWsSubRequest {
                 op: WsEvent::Subscribe,
                 args: FxHashSet::default(),
             },
@@ -73,6 +78,7 @@ impl BitgetSwapWs {
                 args: FxHashSet::default(),
             },
             inst_type,
+            uta_order_filled_amounts: FxHashMap::default(),
         }
     }
 
@@ -84,7 +90,8 @@ impl BitgetSwapWs {
             return Err(err!("no subscription"));
         }
 
-        let mut ws = ws_connect(&self.uri)?;
+        let uri = ws_uri(&self.config, !self.config.key.is_empty());
+        let mut ws = ws_connect(&uri)?;
         log::info!("websocket connected");
 
         if !self.config.key.is_empty() {
@@ -361,21 +368,27 @@ impl BitgetSwapWs {
                 last_ping_time = now;
             }
         }
-        todo!()
+        Err(Error::new("websocket connection closed"))
     }
 
     fn start_uta_ws_connection(&mut self, callback: &OnConnectReady) -> Result<(), Error> {
-        if self.uta_subscribes.args.is_empty() {
+        let has_public = !self.uta_public_subscribes.args.is_empty();
+        let has_private = !self.uta_subscribes.args.is_empty();
+        if !has_public && !has_private {
             return Err(err!("no unified subscription"));
         }
-        if !self.subscribes.args.is_empty() {
-            return Err(err!("unified public websocket is not implemented"));
+        if has_public && has_private {
+            return Err(err!(
+                "mixed unified public and private subscriptions are not supported in one sync websocket"
+            ));
         }
 
-        let mut ws = ws_connect(&self.uri)?;
+        let use_private = has_private;
+        let uri = ws_uri(&self.config, use_private);
+        let mut ws = ws_connect(&uri)?;
         log::info!("websocket connected");
 
-        if !self.config.key.is_empty() {
+        if use_private && !self.config.key.is_empty() {
             let login_req = LoginReq::new(&self.config);
             ws.send(OpCode::Text, &sonic_rs::to_vec(&login_req)?)?;
             let (_header, data) = ws.receive()?;
@@ -389,17 +402,29 @@ impl BitgetSwapWs {
             }
         }
 
-        let subscribes = self
-            .uta_subscribes
-            .args
-            .iter()
-            .collect::<Vec<_>>()
-            .chunks(30)
-            .map(|args| UtaWsSubRequest {
-                args: args.iter().copied().cloned().collect(),
-                ..self.uta_subscribes.clone()
-            })
-            .collect::<Vec<_>>();
+        let subscribes = if has_private {
+            self.uta_subscribes
+                .args
+                .iter()
+                .collect::<Vec<_>>()
+                .chunks(30)
+                .map(|args| UtaWsSubRequest {
+                    args: args.iter().copied().cloned().collect(),
+                    ..self.uta_subscribes.clone()
+                })
+                .collect::<Vec<_>>()
+        } else {
+            self.uta_public_subscribes
+                .args
+                .iter()
+                .collect::<Vec<_>>()
+                .chunks(30)
+                .map(|args| UtaWsSubRequest {
+                    args: args.iter().copied().cloned().collect(),
+                    ..self.uta_public_subscribes.clone()
+                })
+                .collect::<Vec<_>>()
+        };
 
         for req in subscribes {
             log::debug!("bitget uta ws is about to send subscribe {:?}", req.args);
@@ -465,7 +490,11 @@ impl BitgetSwapWs {
                     if data == b"pong" {
                         continue;
                     }
-                    self.handle_uta_sync_msg(std::str::from_utf8(data)?)?;
+                    if has_private {
+                        self.handle_uta_sync_msg(std::str::from_utf8(data)?)?;
+                    } else {
+                        self.handle_uta_public_sync_msg(std::str::from_utf8(data)?)?;
+                    }
                 }
                 OpCode::Ping => {
                     ws.send(OpCode::Pong, &[])?;
@@ -480,7 +509,78 @@ impl BitgetSwapWs {
                 last_ping_time = now;
             }
         }
-        todo!()
+        Err(Error::new("websocket connection closed"))
+    }
+
+    fn handle_uta_public_sync_msg(&mut self, msg: &str) -> Result<(), Error> {
+        let rsp = sonic_rs::from_str::<UtaWsRsp>(msg)?;
+        if rsp
+            .code
+            .as_deref()
+            .is_some_and(|code| !code.is_empty() && code != "0")
+        {
+            return Err(Error::new(msg));
+        }
+        let Some(arg) = rsp.arg else {
+            return Ok(());
+        };
+        let Some(data) = rsp.data else {
+            return Ok(());
+        };
+        let json = data.get();
+        match arg.topic {
+            UtaTopic::Ticker => {
+                let rsp = sonic_rs::from_str::<Vec<UtaTickerRsp>>(json)?;
+                let symbol = arg
+                    .symbol
+                    .as_deref()
+                    .map(Symbol::new)
+                    .ok_or_else(|| err!("missing symbol in uta public ticker"))?;
+                if let Some(cb) = self.callbacks.on_book_ticker.as_mut() {
+                    for each in &rsp {
+                        cb(each.to_bookticker(symbol.clone()));
+                    }
+                }
+                if let Some(cb) = self.callbacks.on_mark_price.as_mut() {
+                    for each in &rsp {
+                        cb(each.to_mark_price(symbol.clone()));
+                    }
+                }
+                if let Some(cb) = self.callbacks.on_funding.as_mut() {
+                    for each in &rsp {
+                        cb(each.to_funding(symbol.clone()));
+                    }
+                }
+            }
+            UtaTopic::Books1 => {
+                let rsp = sonic_rs::from_str::<Vec<UtaDepthRsp>>(json)?;
+                let symbol = arg
+                    .symbol
+                    .as_deref()
+                    .map(Symbol::new)
+                    .ok_or_else(|| err!("missing symbol in uta public books1"))?;
+                if let Some(cb) = self.callbacks.on_book_ticker.as_mut() {
+                    for each in rsp {
+                        cb(each.into_bookticker(symbol.clone()));
+                    }
+                }
+            }
+            UtaTopic::PublicTrade => {
+                let rsp = sonic_rs::from_str::<Vec<UtaPublicTradeRsp>>(json)?;
+                let symbol = arg
+                    .symbol
+                    .as_deref()
+                    .map(Symbol::new)
+                    .ok_or_else(|| err!("missing symbol in uta public trade"))?;
+                if let Some(cb) = self.callbacks.on_trade.as_mut() {
+                    for each in rsp {
+                        cb(each.to_trade(symbol.clone()));
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(())
     }
 
     fn handle_uta_sync_msg(&mut self, msg: &str) -> Result<(), Error> {
@@ -521,13 +621,14 @@ impl BitgetSwapWs {
                 for each in rsp {
                     let order = each.to_order();
                     if let Some(cb) = self.callbacks.on_execution.as_mut() {
-                        cb(each.to_execution());
+                        cb(each.to_execution(&mut self.uta_order_filled_amounts));
                     }
                     if let Some(cb) = self.callbacks.on_order.as_mut() {
                         cb(order);
                     }
                 }
             }
+            UtaTopic::Ticker | UtaTopic::Books1 | UtaTopic::PublicTrade => {}
         }
         Ok(())
     }
@@ -538,9 +639,11 @@ impl ExchangeWsBase for BitgetSwapWs {
         self.callbacks.on_book_ticker = Some(callback);
 
         if self.config.is_unified {
-            self.subscribes
-                .args
-                .extend(symbols_cvt(symbols, Channel::Books1, self.inst_type));
+            self.uta_public_subscribes.args.extend(uta_symbols_cvt(
+                symbols.clone(),
+                UtaTopic::Books1,
+                self.inst_type,
+            ));
             return;
         }
         let args = symbols_cvt(symbols, Channel::Books1, self.inst_type);
@@ -553,9 +656,11 @@ impl ExchangeWsBase for BitgetSwapWs {
     fn subscribe_mark_price(&mut self, symbols: Vec<Symbol>, callback: OnMarkPrice) {
         self.callbacks.on_mark_price = Some(callback);
         if self.config.is_unified {
-            self.subscribes
-                .args
-                .extend(symbols_cvt(symbols, Channel::Ticker, self.inst_type));
+            self.uta_public_subscribes.args.extend(uta_symbols_cvt(
+                symbols,
+                UtaTopic::Ticker,
+                self.inst_type,
+            ));
             return;
         }
         let args = symbols_cvt(symbols, Channel::Ticker, self.inst_type);
@@ -565,9 +670,11 @@ impl ExchangeWsBase for BitgetSwapWs {
     fn subscribe_funding(&mut self, symbols: Vec<Symbol>, callback: OnFunding) {
         self.callbacks.on_funding = Some(callback);
         if self.config.is_unified {
-            self.subscribes
-                .args
-                .extend(symbols_cvt(symbols, Channel::Ticker, self.inst_type));
+            self.uta_public_subscribes.args.extend(uta_symbols_cvt(
+                symbols,
+                UtaTopic::Ticker,
+                self.inst_type,
+            ));
             return;
         }
         let args = symbols_cvt(symbols, Channel::Ticker, self.inst_type);
@@ -577,9 +684,11 @@ impl ExchangeWsBase for BitgetSwapWs {
     fn subscribe_trades(&mut self, symbols: Vec<Symbol>, callback: OnTrades) {
         self.callbacks.on_trade = Some(callback);
         if self.config.is_unified {
-            self.subscribes
-                .args
-                .extend(symbols_cvt(symbols, Channel::Trade, self.inst_type));
+            self.uta_public_subscribes.args.extend(uta_symbols_cvt(
+                symbols,
+                UtaTopic::PublicTrade,
+                self.inst_type,
+            ));
             return;
         }
         let args = symbols_cvt(symbols, Channel::Trade, self.inst_type);
@@ -618,6 +727,10 @@ impl ExchangeWsBase for BitgetSwapWs {
     /// 计划委托订单频道订阅
     fn subscribe_plan_order(&mut self, symbols: Vec<Symbol>, callback: OnPlanOrder) {
         self.callbacks.on_plan_order = Some(callback);
+        if self.config.is_unified {
+            log::warn!("bitget unified plan order websocket is not implemented, ignore subscribe");
+            return;
+        }
         let args = symbols_cvt(symbols, Channel::OrdersAlgo, self.inst_type);
         self.subscribes.args.extend(args);
     }
@@ -697,6 +810,9 @@ pub enum UtaTopic {
     Account,
     Position,
     Order,
+    Ticker,
+    Books1,
+    PublicTrade,
 }
 
 #[derive(Serialize, Deserialize, Default, PartialEq, Eq, Hash, Debug, Clone)]
@@ -704,6 +820,8 @@ pub enum UtaTopic {
 pub struct UtaSubscribeArg {
     pub inst_type: String,
     pub topic: UtaTopic,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub symbol: Option<String>,
 }
 
 impl UtaSubscribeArg {
@@ -711,6 +829,7 @@ impl UtaSubscribeArg {
         Self {
             inst_type: "UTA".to_string(),
             topic: UtaTopic::Account,
+            symbol: None,
         }
     }
 
@@ -718,6 +837,7 @@ impl UtaSubscribeArg {
         Self {
             inst_type: "UTA".to_string(),
             topic: UtaTopic::Position,
+            symbol: None,
         }
     }
 
@@ -725,6 +845,15 @@ impl UtaSubscribeArg {
         Self {
             inst_type: "UTA".to_string(),
             topic: UtaTopic::Order,
+            symbol: None,
+        }
+    }
+
+    fn public(symbol: Symbol, topic: UtaTopic, inst_type: ProductType) -> Self {
+        Self {
+            inst_type: uta_inst_type(inst_type).to_string(),
+            topic,
+            symbol: Some(BgSymbol::new(symbol, false).to_string()),
         }
     }
 }
@@ -740,9 +869,178 @@ pub struct UtaWsSubRequest {
 pub struct UtaWsRsp {
     pub(crate) event: Option<WsEvent>,
     pub(crate) arg: Option<UtaSubscribeArg>,
+    #[serde(default, deserialize_with = "de_uta_ws_code")]
     pub(crate) code: Option<String>,
     pub(crate) msg: Option<String>,
     pub(crate) data: Option<RawValue>,
+}
+
+fn de_uta_ws_code<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Code {
+        String(String),
+        Int(i64),
+        UInt(u64),
+    }
+
+    Ok(match Option::<Code>::deserialize(deserializer)? {
+        Some(Code::String(code)) => Some(code),
+        Some(Code::Int(code)) => Some(code.to_string()),
+        Some(Code::UInt(code)) => Some(code.to_string()),
+        None => None,
+    })
+}
+
+fn uta_inst_type(inst_type: ProductType) -> &'static str {
+    match inst_type {
+        ProductType::CoinFutures | ProductType::ScoinFutures => "coin-futures",
+        ProductType::UsdtFutures | ProductType::SusdtFutures => "usdt-futures",
+        ProductType::UsdcFutures => "usdc-futures",
+        ProductType::Spot => "spot",
+    }
+}
+
+fn uta_symbol(symbol: &str) -> Result<Symbol, Error> {
+    Ok(BgSymbol::from_str(symbol)?.into())
+}
+
+fn uta_symbols_cvt(
+    symbols: Vec<Symbol>,
+    topic: UtaTopic,
+    inst_type: ProductType,
+) -> impl Iterator<Item = UtaSubscribeArg> {
+    symbols
+        .into_iter()
+        .map(move |symbol| UtaSubscribeArg::public(symbol, topic, inst_type))
+}
+
+#[derive(Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+struct UtaTickerRsp {
+    bid1_price: Decimal,
+    bid1_size: Decimal,
+    ask1_price: Decimal,
+    ask1_size: Decimal,
+    #[serde(default)]
+    funding_rate: Decimal,
+    #[serde(default)]
+    mark_price: Decimal,
+    #[serde(deserialize_with = "common::serde_aux::de_from_str")]
+    ts: u64,
+}
+
+impl UtaTickerRsp {
+    fn to_bookticker(&self, symbol: Symbol) -> BookTicker {
+        let prefix_mul = swap_prefix_mul_by_base(&symbol.base);
+        BookTicker {
+            exchange: EXCHANGE,
+            symbol,
+            ask_qty: prefix_mul.qty2base(self.ask1_size),
+            ask_price: prefix_mul.price2base(self.ask1_price),
+            bid_qty: prefix_mul.qty2base(self.bid1_size),
+            bid_price: prefix_mul.price2base(self.bid1_price),
+            local_time_ns: common::time_ns(),
+            remote_time_ms: self.ts,
+        }
+    }
+
+    fn to_mark_price(&self, symbol: Symbol) -> MarkPrice {
+        let prefix_mul = swap_prefix_mul_by_base(&symbol.base);
+        MarkPrice {
+            exchange: EXCHANGE,
+            symbol,
+            time_ms: self.ts,
+            mark_price: prefix_mul.price2base(self.mark_price),
+        }
+    }
+
+    fn to_funding(&self, symbol: Symbol) -> FundingWs {
+        FundingWs {
+            exchange: EXCHANGE,
+            symbol,
+            funding_rate: self.funding_rate,
+        }
+    }
+}
+
+#[derive(Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+struct UtaDepthRsp {
+    #[serde(default)]
+    #[serde(rename = "a")]
+    asks: Vec<(Decimal, Decimal)>,
+    #[serde(default)]
+    #[serde(rename = "b")]
+    bids: Vec<(Decimal, Decimal)>,
+    #[serde(deserialize_with = "common::serde_aux::de_from_str")]
+    ts: u64,
+}
+
+impl UtaDepthRsp {
+    fn into_bookticker(self, symbol: Symbol) -> BookTicker {
+        let prefix_mul = swap_prefix_mul_by_base(&symbol.base);
+        let (ask_price, ask_qty) = self.asks.first().copied().unwrap_or_default();
+        let (bid_price, bid_qty) = self.bids.first().copied().unwrap_or_default();
+        BookTicker {
+            exchange: EXCHANGE,
+            symbol,
+            ask_qty: prefix_mul.qty2base(ask_qty),
+            ask_price: prefix_mul.price2base(ask_price),
+            bid_qty: prefix_mul.qty2base(bid_qty),
+            bid_price: prefix_mul.price2base(bid_price),
+            local_time_ns: common::time_ns(),
+            remote_time_ms: self.ts,
+        }
+    }
+}
+
+#[derive(Deserialize, Debug, Clone)]
+struct UtaPublicTradeRsp {
+    #[serde(rename = "i", deserialize_with = "common::serde_aux::de_from_str")]
+    trade_id: u64,
+    #[serde(rename = "p")]
+    price: Decimal,
+    #[serde(rename = "v")]
+    size: Decimal,
+    #[serde(rename = "S")]
+    side: Side,
+    #[serde(rename = "T", deserialize_with = "common::serde_aux::de_from_str")]
+    ts: u64,
+}
+
+impl UtaPublicTradeRsp {
+    fn to_trade(&self, symbol: Symbol) -> Trade {
+        let prefix_mul = swap_prefix_mul_by_base(&symbol.base);
+        Trade {
+            exchange: EXCHANGE,
+            id: self.trade_id,
+            time_ms: self.ts,
+            symbol,
+            price: prefix_mul.price2base(self.price),
+            amount: prefix_mul.qty2base(self.size),
+            is_buyer_maker: self.side == Side::Buy,
+            count: 1,
+        }
+    }
+
+    fn to_single_trade(&self, symbol: Symbol) -> SingleTrade {
+        let prefix_mul = swap_prefix_mul_by_base(&symbol.base);
+        SingleTrade {
+            exchange: EXCHANGE,
+            time_ms: self.ts,
+            symbol,
+            id: self.trade_id,
+            price: prefix_mul.price2base(self.price),
+            amount: prefix_mul.qty2base(self.size),
+            trade_ms: self.ts,
+            is_buy: self.side == Side::Buy,
+            is_maker: false,
+        }
+    }
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -873,6 +1171,22 @@ impl From<UtaTimeInForce> for TimeInForce {
     }
 }
 
+#[derive(Deserialize, Debug, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+enum UtaOrderType {
+    Limit,
+    Market,
+}
+
+impl From<UtaOrderType> for OrderType {
+    fn from(value: UtaOrderType) -> Self {
+        match value {
+            UtaOrderType::Limit => Self::Limit,
+            UtaOrderType::Market => Self::Market,
+        }
+    }
+}
+
 #[derive(Deserialize, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
 struct UtaFeeDetail {
@@ -890,15 +1204,18 @@ struct UtaOrderWs {
     qty: Decimal,
     hold_side: BgPosSide,
     trade_side: TradeSide,
-    order_type: OrderType,
+    order_type: UtaOrderType,
     time_in_force: UtaTimeInForce,
     reduce_only: String,
     cum_exec_qty: Decimal,
     avg_price: Decimal,
     total_profit: Decimal,
     order_status: UtaOrderState,
+    #[serde(default)]
     fee_detail: Vec<UtaFeeDetail>,
+    #[serde(deserialize_with = "common::serde_aux::de_from_str")]
     created_time: u64,
+    #[serde(deserialize_with = "common::serde_aux::de_from_str")]
     updated_time: u64,
 }
 
@@ -913,7 +1230,7 @@ impl UtaOrderWs {
             amount: prefix_mul.qty2base(self.qty),
             position_side: self.hold_side.to_pos_side(self.qty.is_sign_positive()),
             reduce_only: self.reduce_only.eq_ignore_ascii_case("yes"),
-            typ: self.order_type,
+            typ: self.order_type.into(),
             time_in_force: self.time_in_force.clone().into(),
             order_id: self.order_id.clone(),
             custom_order_id: Some(self.client_oid.clone()),
@@ -933,8 +1250,13 @@ impl UtaOrderWs {
         }
     }
 
-    fn to_execution(&self) -> Execution {
+    fn to_execution(&self, filled_amounts: &mut FxHashMap<String, Decimal>) -> Execution {
         let prefix_mul = self.symbol.prefix_mul;
+        let filled_amount = prefix_mul.qty2base(self.cum_exec_qty);
+        let prev_filled = filled_amounts
+            .insert(self.order_id.clone(), filled_amount)
+            .unwrap_or_default();
+        let last_amount = (filled_amount - prev_filled).max(Decimal::ZERO);
         Execution {
             time_ms: self.created_time,
             local_time_ms: self.updated_time,
@@ -942,10 +1264,10 @@ impl UtaOrderWs {
             symbol: self.symbol.clone().into(),
             execution_type: self.order_status.clone().into(),
             last_price: prefix_mul.price2base(self.avg_price),
-            last_amount: prefix_mul.qty2base(self.cum_exec_qty),
+            last_amount,
             order_id: self.order_id.clone(),
             custom_order_id: self.client_oid.clone(),
-            filled_amount: prefix_mul.qty2base(self.cum_exec_qty),
+            filled_amount,
             average_price: prefix_mul.price2base(self.avg_price),
             fee: self
                 .fee_detail
@@ -960,12 +1282,12 @@ impl UtaOrderWs {
 
 fn uta_trade_side_to_side(trade_side: TradeSide, pos_side: BgPosSide) -> Side {
     match trade_side {
-        TradeSide::open => match pos_side {
+        TradeSide::open | TradeSide::open_long | TradeSide::open_short => match pos_side {
             BgPosSide::Long => Side::Buy,
             BgPosSide::Short => Side::Sell,
             BgPosSide::Net => Side::Buy,
         },
-        TradeSide::close => match pos_side {
+        TradeSide::close | TradeSide::close_long | TradeSide::close_short => match pos_side {
             BgPosSide::Long => Side::Sell,
             BgPosSide::Short => Side::Buy,
             BgPosSide::Net => Side::Sell,
@@ -1037,8 +1359,10 @@ pub fn symbols_cvt(
 pub struct BgSwapAsyncWs {
     config: ExConfig,
     inst_type: ProductType,
+    ws_kind: BgWsKind,
     sub: Subscribe,
     symbol_remote_times: FxHashMap<Symbol, u64>,
+    uta_order_filled_amounts: FxHashMap<String, Decimal>,
 }
 
 impl Default for BgSwapAsyncWs {
@@ -1049,11 +1373,28 @@ impl Default for BgSwapAsyncWs {
 
 impl BgSwapAsyncWs {
     pub fn new(_ex: Exchange, config: ExConfig) -> Self {
+        let ws_kind = if config.is_unified {
+            if config.key.is_empty() {
+                BgWsKind::Public
+            } else {
+                BgWsKind::Private
+            }
+        } else if config.key.is_empty() {
+            BgWsKind::Public
+        } else {
+            BgWsKind::Private
+        };
+        Self::new_with_kind(_ex, config, ws_kind)
+    }
+
+    pub fn new_with_kind(_ex: Exchange, config: ExConfig, ws_kind: BgWsKind) -> Self {
         Self {
             config,
             inst_type: ProductType::UsdtFutures,
+            ws_kind,
             sub: Subscribe::default(),
             symbol_remote_times: FxHashMap::default(),
+            uta_order_filled_amounts: FxHashMap::default(),
         }
     }
 }
@@ -1064,6 +1405,9 @@ impl AsyncWs for BgSwapAsyncWs {
     }
 
     fn ws_uri(&self) -> ws_tool::http::Uri {
+        if self.config.is_unified {
+            return ws_uri(&self.config, matches!(self.ws_kind, BgWsKind::Private));
+        }
         ws_uri(&self.config, !self.config.key.is_empty())
     }
 
@@ -1107,7 +1451,7 @@ impl AsyncWs for BgSwapAsyncWs {
             ));
         }
 
-        if sub.order_update_cb.is_some() {
+        if sub.order_update_cb.is_some() || sub.execution_update_cb.is_some() {
             args.extend(symbols_cvt(
                 symbols.clone(),
                 Channel::Orders,
@@ -1263,13 +1607,27 @@ impl AsyncWs for BgSwapAsyncWs {
                 if let Some(cb) = self.sub.order_update_cb.as_mut() {
                     match cb {
                         ex_core::OrderCallback::Sync(cb) => {
-                            for each in rsp {
+                            for each in rsp.clone() {
                                 cb(each.to_order(symbol.clone()));
                             }
                         }
                         ex_core::OrderCallback::Async(cb) => {
-                            for each in rsp {
+                            for each in rsp.clone() {
                                 cb(each.to_order(symbol.clone())).await;
+                            }
+                        }
+                    };
+                }
+                if let Some(cb) = self.sub.execution_update_cb.as_mut() {
+                    match cb {
+                        ex_core::ExecutionCallback::Sync(cb) => {
+                            for each in rsp.clone() {
+                                cb(each.to_execution(symbol.clone()));
+                            }
+                        }
+                        ex_core::ExecutionCallback::Async(cb) => {
+                            for each in rsp {
+                                cb(each.to_execution(symbol.clone())).await;
                             }
                         }
                     };
@@ -1314,11 +1672,17 @@ impl AsyncWs for BgSwapAsyncWs {
                 }
                 common::time_ms()
             }
-            Channel::Trade => {
-                unimplemented!()
-            }
+            Channel::Trade => common::time_ms(),
             Channel::Positions => {
-                unimplemented!()
+                let rsp = from_str::<Vec<BgPosition>>(json)?;
+                if let Some(cb) = self.sub.pos_update_cb.as_mut() {
+                    for each in rsp {
+                        let mut position: Position = each.into();
+                        position.symbol = subscribe_params.inst_id.clone().into();
+                        cb(position).await;
+                    }
+                }
+                common::time_ms()
             }
         };
         Ok(Some(ts))
@@ -1344,23 +1708,61 @@ impl BgSwapAsyncWs {
         r: &mut WsRead,
         w: &mut WsWrite,
     ) -> Result<(), Error> {
-        if sub.book_ticker_cb.is_some()
-            || sub.mark_price_cb.is_some()
-            || sub.funding_rate_cb.is_some()
-            || sub.single_trade_update_cb.is_some()
-        {
-            return Err(err!("unified public websocket is not implemented"));
-        }
-
         let mut args = FxHashSet::default();
-        if sub.order_update_cb.is_some() {
-            args.insert(UtaSubscribeArg::order());
-        }
-        if sub.pos_update_cb.is_some() {
-            args.insert(UtaSubscribeArg::position());
+        match self.ws_kind {
+            BgWsKind::Public => {
+                let symbols = sub.symbols.clone();
+                if sub.order_update_cb.is_some()
+                    || sub.execution_update_cb.is_some()
+                    || sub.pos_update_cb.is_some()
+                {
+                    return Err(err!(
+                        "private unified callbacks are not allowed on public websocket"
+                    ));
+                }
+                if sub.book_ticker_cb.is_some() {
+                    args.extend(uta_symbols_cvt(
+                        symbols.clone(),
+                        UtaTopic::Books1,
+                        self.inst_type,
+                    ));
+                }
+                if sub.mark_price_cb.is_some() || sub.funding_rate_cb.is_some() {
+                    args.extend(uta_symbols_cvt(
+                        symbols.clone(),
+                        UtaTopic::Ticker,
+                        self.inst_type,
+                    ));
+                }
+                if sub.single_trade_update_cb.is_some() {
+                    args.extend(uta_symbols_cvt(
+                        symbols,
+                        UtaTopic::PublicTrade,
+                        self.inst_type,
+                    ));
+                }
+            }
+            BgWsKind::Private => {
+                if sub.book_ticker_cb.is_some()
+                    || sub.mark_price_cb.is_some()
+                    || sub.funding_rate_cb.is_some()
+                    || sub.single_trade_update_cb.is_some()
+                {
+                    return Err(err!(
+                        "public unified callbacks are not allowed on private websocket"
+                    ));
+                }
+                if sub.order_update_cb.is_some() || sub.execution_update_cb.is_some() {
+                    args.insert(UtaSubscribeArg::order());
+                }
+                if sub.pos_update_cb.is_some() {
+                    args.insert(UtaSubscribeArg::position());
+                }
+            }
         }
         if args.is_empty() {
-            return Err(err!("no unified subscription"));
+            self.sub = sub;
+            return Ok(());
         }
 
         let params = UtaWsSubRequest {
@@ -1372,7 +1774,7 @@ impl BgSwapAsyncWs {
             args,
         };
 
-        if !self.config.key.is_empty() {
+        if matches!(self.ws_kind, BgWsKind::Private) && !self.config.key.is_empty() {
             let login_req = LoginReq::new(&self.config);
             w.send(OpCode::Text, &sonic_rs::to_vec(&login_req)?).await?;
             let (_header, data) = r.receive().await?;
@@ -1474,18 +1876,129 @@ impl BgSwapAsyncWs {
                 if let Some(cb) = self.sub.order_update_cb.as_mut() {
                     match cb {
                         ex_core::OrderCallback::Sync(cb) => {
-                            for each in rsp {
+                            for each in rsp.clone() {
                                 cb(each.to_order());
                             }
                         }
                         ex_core::OrderCallback::Async(cb) => {
-                            for each in rsp {
+                            for each in rsp.clone() {
                                 cb(each.to_order()).await;
                             }
                         }
                     }
                 }
+                if let Some(cb) = self.sub.execution_update_cb.as_mut() {
+                    match cb {
+                        ex_core::ExecutionCallback::Sync(cb) => {
+                            for each in rsp {
+                                cb(each.to_execution(&mut self.uta_order_filled_amounts));
+                            }
+                        }
+                        ex_core::ExecutionCallback::Async(cb) => {
+                            for each in rsp {
+                                cb(each.to_execution(&mut self.uta_order_filled_amounts)).await;
+                            }
+                        }
+                    }
+                }
                 common::time_ms()
+            }
+            UtaTopic::Ticker => {
+                let rsp = sonic_rs::from_str::<Vec<UtaTickerRsp>>(json)?;
+                let symbol = uta_symbol(
+                    arg.symbol
+                        .as_deref()
+                        .ok_or_else(|| err!("missing symbol in unified ticker"))?,
+                )?;
+                let last_remote_time = self.symbol_remote_times.entry(symbol.clone()).or_insert(0);
+                if let Some(cb) = self.sub.book_ticker_cb.as_mut() {
+                    match cb {
+                        ex_core::BooktickerCallback::Sync(cb) => {
+                            for each in &rsp {
+                                if each.ts < *last_remote_time {
+                                    continue;
+                                }
+                                *last_remote_time = each.ts;
+                                cb(each.to_bookticker(symbol.clone()));
+                            }
+                        }
+                        ex_core::BooktickerCallback::Async(cb) => {
+                            for each in &rsp {
+                                if each.ts < *last_remote_time {
+                                    continue;
+                                }
+                                *last_remote_time = each.ts;
+                                cb(each.to_bookticker(symbol.clone())).await;
+                            }
+                        }
+                    }
+                }
+                if let Some(cb) = self.sub.mark_price_cb.as_mut() {
+                    for each in &rsp {
+                        cb(each.to_mark_price(symbol.clone())).await;
+                    }
+                }
+                if let Some(cb) = self.sub.funding_rate_cb.as_mut() {
+                    for each in &rsp {
+                        cb(each.to_funding(symbol.clone())).await;
+                    }
+                }
+                rsp.last().map(|v| v.ts).unwrap_or_else(common::time_ms)
+            }
+            UtaTopic::Books1 => {
+                let rsp = sonic_rs::from_str::<Vec<UtaDepthRsp>>(json)?;
+                let symbol = uta_symbol(
+                    arg.symbol
+                        .as_deref()
+                        .ok_or_else(|| err!("missing symbol in unified books1"))?,
+                )?;
+                let last_remote_time = self.symbol_remote_times.entry(symbol.clone()).or_insert(0);
+                if let Some(cb) = self.sub.book_ticker_cb.as_mut() {
+                    match cb {
+                        ex_core::BooktickerCallback::Sync(cb) => {
+                            for each in &rsp {
+                                if each.ts < *last_remote_time {
+                                    continue;
+                                }
+                                *last_remote_time = each.ts;
+                                cb(each.clone().into_bookticker(symbol.clone()));
+                            }
+                        }
+                        ex_core::BooktickerCallback::Async(cb) => {
+                            for each in &rsp {
+                                if each.ts < *last_remote_time {
+                                    continue;
+                                }
+                                *last_remote_time = each.ts;
+                                cb(each.clone().into_bookticker(symbol.clone())).await;
+                            }
+                        }
+                    }
+                }
+                rsp.last().map(|v| v.ts).unwrap_or_else(common::time_ms)
+            }
+            UtaTopic::PublicTrade => {
+                let rsp = sonic_rs::from_str::<Vec<UtaPublicTradeRsp>>(json)?;
+                let symbol = uta_symbol(
+                    arg.symbol
+                        .as_deref()
+                        .ok_or_else(|| err!("missing symbol in unified public trade"))?,
+                )?;
+                if let Some(cb) = self.sub.single_trade_update_cb.as_mut() {
+                    match cb {
+                        ex_core::SingleTradeCallBack::Sync(cb) => {
+                            for each in &rsp {
+                                cb(each.to_single_trade(symbol.clone()));
+                            }
+                        }
+                        ex_core::SingleTradeCallBack::Async(cb) => {
+                            for each in &rsp {
+                                cb(each.to_single_trade(symbol.clone())).await;
+                            }
+                        }
+                    }
+                }
+                rsp.last().map(|v| v.ts).unwrap_or_else(common::time_ms)
             }
         };
         Ok(Some(ts))

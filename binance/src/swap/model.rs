@@ -622,8 +622,12 @@ pub struct WsResponse {
 pub struct OrderResponse {
     pub order_id: u64,
     pub client_order_id: String,
+    pub avg_price: Decimal,
     pub executed_qty: Decimal,
+    pub orig_qty: Decimal,
+    pub price: Decimal,
     pub status: SystemOrderState,
+    pub time_in_force: TimeInForce,
 }
 #[derive(Default, Serialize, Debug)]
 #[serde(rename_all = "UPPERCASE")]
@@ -1646,6 +1650,28 @@ impl From<TradeLite> for Order {
             last_price: prefix_mul.price2base(v.last_price),
             avg_price: prefix_mul.price2base(v.last_price),
             ..Default::default()
+        }
+    }
+}
+
+impl From<TradeLite> for base::Execution {
+    fn from(v: TradeLite) -> Self {
+        let prefix_mul = v.symbol.prefix_mul;
+        let amount = prefix_mul.qty2base(v.quantity);
+        let last_amount = prefix_mul.qty2base(v.last_amount);
+        Self {
+            time_ms: v.trans_time,
+            local_time_ms: common::time_ms(),
+            exchange: EXCHANGE,
+            symbol: v.symbol.into(),
+            execution_type: base::ExecutionType::Trade,
+            last_price: prefix_mul.price2base(v.last_price),
+            last_amount,
+            order_id: v.order_id.to_string(),
+            custom_order_id: v.client_order_id,
+            filled_amount: last_amount.min(amount),
+            average_price: prefix_mul.price2base(v.last_price),
+            fee: None,
         }
     }
 }

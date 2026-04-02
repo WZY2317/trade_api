@@ -51,7 +51,7 @@ static SPOT_SYMBOL_TO_PREFIX_MUL: Lazy<FxHashMap<String, u16>> = Lazy::new(|| {
     map
 });
 #[inline]
-fn swap_prefix_mul_by_base(base_ccy: &str) -> u16 {
+pub(crate) fn swap_prefix_mul_by_base(base_ccy: &str) -> u16 {
     SWAP_SYMBOL_TO_PREFIX_MUL
         .get(base_ccy)
         .copied()
@@ -559,7 +559,11 @@ pub struct UtaPositionRsp {
     #[serde(deserialize_with = "de_from_str")]
     pub leverage: u8,
     pub avg_price: Decimal,
-    pub unrealised_pn_l: Decimal,
+    /// Bitget 字段名实际为 `unrealisedPnl`（最后一位是小写 L），
+    /// `rename_all = \"camelCase\"` 会生成 `unrealisedPnL`，与真实返回不一致。
+    /// 这里显式重命名并容忍字段缺失。
+    #[serde(rename = "unrealisedPnl", default)]
+    pub unrealised_pn_l: Option<Decimal>,
     pub liquidation_price: Decimal,
     pub mark_price: Decimal,
     pub position_balance: Decimal,
@@ -575,7 +579,7 @@ impl From<UtaPositionRsp> for Position {
             leverage: v.leverage,
             entry_price: prefix_mul.price2base(v.avg_price),
             position_amt: prefix_mul.qty2base(v.total),
-            unrealized_profit: v.unrealised_pn_l,
+            unrealized_profit: v.unrealised_pn_l.unwrap_or_default(),
             maint_margin: v.position_balance,
             isolated: matches!(v.margin_mode, MgnMode::Isolated),
             mark_price: prefix_mul.price2base(v.mark_price),
@@ -738,8 +742,16 @@ impl From<TimeInForce> for BgTimeInForce {
 pub enum TradeSide {
     /// 开(开平仓/双向持仓模式)
     open,
+    /// 开多(查询返回)
+    open_long,
+    /// 开空(查询返回)
+    open_short,
     /// 平(开平仓模式)
     close,
+    /// 平多(查询返回)
+    close_long,
+    /// 平空(查询返回)
+    close_short,
     /// 单边持仓买
     buy_single,
     /// 单边持仓卖
@@ -765,12 +777,12 @@ impl TradeSide {
     /// 双向持仓模式空仓无论是开仓还是平仓 side都是sell, 所以需要转换
     pub(crate) fn side(self, pos_side: BgPosSide) -> Side {
         match self {
-            Self::open => match pos_side {
+            Self::open | Self::open_long | Self::open_short => match pos_side {
                 BgPosSide::Long => Side::Buy,
                 BgPosSide::Short => Side::Sell,
                 BgPosSide::Net => unreachable!(),
             },
-            Self::close => match pos_side {
+            Self::close | Self::close_long | Self::close_short => match pos_side {
                 BgPosSide::Long => Side::Sell,
                 BgPosSide::Short => Side::Buy,
                 BgPosSide::Net => unreachable!(),
@@ -1356,6 +1368,10 @@ pub struct MarketRsp {
     max_position_num: Decimal,
     #[serde(deserialize_with = "de_from_str")]
     pub fund_interval: u8,
+    #[serde(default, deserialize_with = "de_from_str")]
+    pub min_order_qty: Decimal,
+    #[serde(default, deserialize_with = "de_from_str")]
+    pub max_order_qty: Decimal,
     // delivery_time: String,
     // 下架时间
     // off_time: String,
@@ -1367,16 +1383,23 @@ pub struct MarketRsp {
 impl Into<Market> for MarketRsp {
     fn into(self) -> Market {
         let prefix_mul = self.symbol.prefix_mul;
-        let min_trade_num = self.min_trade_num.unwrap_or_default();
         let price_precision = self.price_place + (if prefix_mul == 1000 { 3 } else { 0 });
-        let min_qty = prefix_mul.qty2base(min_trade_num * self.size_multiplier);
+        let amount_size = prefix_mul.qty2base(self.size_multiplier);
+        let raw_min_qty = prefix_mul.qty2base(self.min_trade_num.unwrap_or_default());
+
+        // 向上取到 amount_size 的整数倍
+        let min_qty = if amount_size.is_zero() {
+            raw_min_qty
+        } else {
+            (raw_min_qty / amount_size).ceil() * amount_size
+        };
         Market {
             exchange: Exchange::BitgetSwap,
             symbol: self.symbol.into(),
             base_asset: self.base_coin,
             quote_asset: self.quote_coin,
             tick_size: Decimal::new(1, price_precision.into()) * self.price_end_step,
-            amount_size: min_qty,
+            amount_size,
             price_precision,
             // 1000 开头的币价格都很低最小下单数量都很高，即便乘除1000之后 amount_precision 依然为零
             amount_precision: self.volume_place,
@@ -1684,29 +1707,37 @@ pub struct UtaPlaceOrderReq {
     pub symbol: BgSymbol,
     pub side: Side,
     pub order_type: UtaOrderType,
-    pub force: UtaTimeInForce,
+    pub time_in_force: UtaTimeInForce,
     pub qty: Decimal,
     pub price: Option<Decimal>,
     pub reduce_only: String,
-    pub pos_side: BgPosSide,
+    pub pos_side: Option<BgPosSide>,
     pub margin_mode: &'static str,
     pub client_oid: Option<String>,
 }
 
 impl UtaPlaceOrderReq {
-    pub fn from(order: &Order, product_type: ProductType) -> Self {
+    pub fn from(order: &Order, params: Option<PostOrderParams>, product_type: ProductType) -> Self {
         let prefix_mul = swap_prefix_mul_by_base(&order.symbol.base);
+        let is_dual_side = params.as_ref().map(|x| x.is_dual_side).unwrap_or(false);
+        let margin_mode = if params.as_ref().map(|x| x.is_cross).unwrap_or(true) {
+            "crossed"
+        } else {
+            "isolated"
+        };
         Self {
             category: product_type.uta_category(),
             symbol: BgSymbol::new(order.symbol.clone(), false),
             side: order.side,
             order_type: order.typ.into(),
-            force: order.time_in_force.into(),
+            time_in_force: order.time_in_force.into(),
             qty: prefix_mul.qty2ex(order.amount),
             price: order.price.map(|price| prefix_mul.price2ex(price)),
             reduce_only: if order.reduce_only { YES } else { "NO" }.to_string(),
-            pos_side: order.position_side.into(),
-            margin_mode: "crossed",
+            // UTA futures require posSide only in hedge-mode. In one-way mode
+            // open/close intent is expressed via side + reduceOnly.
+            pos_side: is_dual_side.then_some(order.position_side.into()),
+            margin_mode,
             client_oid: order.custom_order_id.clone(),
         }
     }
@@ -1801,11 +1832,13 @@ pub struct UtaOrderRsp {
 #[serde(rename_all = "camelCase")]
 pub struct UtaOrderInfoRsp {
     pub symbol: BgSymbol,
+    #[serde(alias = "qty")]
     pub size: Decimal,
     pub order_id: String,
     pub client_oid: String,
+    #[serde(rename = "cumExecQty", alias = "baseVolume")]
     pub base_volume: Decimal,
-    #[serde(deserialize_with = "de_empty_str_to_default")]
+    #[serde(rename = "avgPrice", alias = "priceAvg", deserialize_with = "de_empty_str_to_default")]
     pub price_avg: Decimal,
     #[serde(default)]
     pub fee: Decimal,
@@ -1813,16 +1846,17 @@ pub struct UtaOrderInfoRsp {
     pub price: Decimal,
     pub order_status: UtaOrderState,
     pub side: Side,
-    pub force: UtaTimeInForce,
+    #[serde(rename = "timeInForce", alias = "force")]
+    pub time_in_force: UtaTimeInForce,
     pub pos_side: BgPosSide,
-    #[serde(default)]
+    #[serde(rename = "cumExecValue", alias = "quoteVolume", default)]
     pub quote_volume: Decimal,
     pub order_type: UtaOrderType,
     pub trade_side: TradeSide,
     pub reduce_only: String,
-    #[serde(deserialize_with = "de_from_str")]
+    #[serde(rename = "createdTime", alias = "cTime", deserialize_with = "de_from_str")]
     pub c_time: u64,
-    #[serde(deserialize_with = "de_from_str")]
+    #[serde(rename = "updatedTime", alias = "uTime", deserialize_with = "de_from_str")]
     pub u_time: u64,
 }
 
@@ -1838,7 +1872,7 @@ impl From<UtaOrderInfoRsp> for Order {
             position_side: value.pos_side.to_pos_side(value.size.is_sign_positive()),
             reduce_only: value.reduce_only.eq_ignore_ascii_case(YES),
             typ: value.order_type.into(),
-            time_in_force: value.force.into(),
+            time_in_force: value.time_in_force.into(),
             order_id: value.order_id,
             custom_order_id: Some(value.client_oid),
             state: value.order_status.into(),
@@ -1856,7 +1890,20 @@ impl From<UtaOrderInfoRsp> for Order {
 #[derive(Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct UtaOrderListRsp {
+    #[serde(default)]
     pub entrusted_list: Vec<UtaOrderInfoRsp>,
+    #[serde(default)]
+    pub list: Vec<UtaOrderInfoRsp>,
+}
+
+impl UtaOrderListRsp {
+    pub fn into_orders(self) -> Vec<UtaOrderInfoRsp> {
+        if !self.entrusted_list.is_empty() {
+            self.entrusted_list
+        } else {
+            self.list
+        }
+    }
 }
 
 #[derive(Deserialize, Debug, Clone)]

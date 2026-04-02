@@ -431,11 +431,7 @@ impl<URL: BnRest> BinanceWs<URL> {
                     (cb)(trade_update.into());
                 }
             }
-            AccountPayload::TradeLite(trade_lite) => {
-                if let Some(cb) = self.callbacks.on_order.as_mut() {
-                    (cb)(trade_lite.into());
-                }
-            }
+            AccountPayload::TradeLite(_trade_lite) => {}
             _ => {}
         }
         Ok(())
@@ -584,11 +580,11 @@ impl<URL: BnRest> BnAsyncWs<URL> {
                 }
             }
             AccountPayload::TradeLite(trade_lite) => {
-                if let Some(ref mut cb) = self.sub.order_update_cb {
-                    let order = trade_lite.into();
+                if let Some(ref mut cb) = self.sub.trade_lite_update_cb {
+                    let execution = trade_lite.into();
                     match cb {
-                        OrderCallback::Sync(cb) => cb(order),
-                        OrderCallback::Async(cb) => cb(order).await,
+                        ExecutionCallback::Sync(cb) => cb(execution),
+                        ExecutionCallback::Async(cb) => cb(execution).await,
                     }
                 }
             }

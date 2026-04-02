@@ -16,7 +16,7 @@ use ws_tool::{frame::OpCode, http::Uri};
 
 pub type OnBookTicker = Box<dyn FnMut(BookTicker) + Send + Sync>;
 pub type OnOrder = Box<dyn FnMut(Order) + Send + Sync>;
-pub type OnExecution = Box<dyn FnMut(Execution) + Send>;
+pub type OnExecution = Box<dyn FnMut(Execution) + Send + Sync>;
 pub type OnPosition = Box<dyn FnMut(Position) + Send>;
 pub type OnAccount = Box<dyn FnMut(BalanceWs) + Send>;
 pub type OnConnectReady = Box<dyn Fn(Exchange) + Send + Sync>;
@@ -110,6 +110,7 @@ type Out = Pin<Box<dyn Future<Output = ()> + Send>>;
 pub type AsyncBookTickerCb = Box<dyn Fn(BookTicker) -> Out + Send + Sync>;
 pub type AsyncDepthrCb = Box<dyn Fn(OrderBook) -> Out + Send + Sync>;
 pub type AsyncOrderUpdateCb = Box<dyn Fn(Order) -> Out + Send + Sync>;
+pub type AsyncExecutionUpdateCb = Box<dyn Fn(Execution) -> Out + Send + Sync>;
 pub type AsyncPositionCb = Box<dyn Fn(Position) -> Out + Send + Sync>;
 pub type AsyncMarkPriceCb = Box<dyn Fn(MarkPrice) -> Out + Send + Sync>;
 pub type AsyncFundingRateCb = Box<dyn Fn(FundingWs) -> Out + Send + Sync>;
@@ -135,6 +136,10 @@ pub enum OrderCallback {
     Sync(OnOrder),
     Async(AsyncOrderUpdateCb),
 }
+pub enum ExecutionCallback {
+    Sync(OnExecution),
+    Async(AsyncExecutionUpdateCb),
+}
 pub enum ForceOrderCallback {
     Sync(OnForceOrder),
     Async(AsyncForceOrderCb),
@@ -155,6 +160,8 @@ pub struct Subscribe {
 
     /// private ws channel
     pub order_update_cb: Option<OrderCallback>,
+    pub execution_update_cb: Option<ExecutionCallback>,
+    pub trade_lite_update_cb: Option<ExecutionCallback>,
 
     pub pos_update_cb: Option<AsyncPositionCb>,
     pub single_trade_update_cb: Option<SingleTradeCallBack>,
@@ -188,6 +195,8 @@ impl Display for Subscribe {
             write!(f, "mark_price:{}", s)
         } else if self.order_update_cb.is_some() {
             write!(f, "order_update:{}", s)
+        } else if self.execution_update_cb.is_some() {
+            write!(f, "execution_update:{}", s)
         } else if self.pos_update_cb.is_some() {
             write!(f, "pos_update:{}", s)
         } else {
