@@ -480,25 +480,57 @@ impl Into<Asset> for UtaAccountAssetRsp {
     }
 }
 
-#[derive(Deserialize, Debug)]
+#[derive(Deserialize, Debug, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct UtaAccountRsp {
-    pub total_equity: Decimal,
-    pub unrealised_pn_l: Decimal,
+    /// 旧字段：总权益
+    #[serde(default)]
+    pub total_equity: Option<Decimal>,
+    /// 新字段：总权益（现网返回 `accountEquity`）
+    #[serde(default)]
+    pub account_equity: Option<Decimal>,
+    /// 旧字段：未实现盈亏
+    #[serde(default)]
+    pub unrealised_pn_l: Option<Decimal>,
+    /// 新字段：未实现盈亏（现网返回 `usdtUnrealisedPnl`）
+    #[serde(default)]
+    pub usdt_unrealised_pnl: Option<Decimal>,
+    /// 旧字段：资产数组
+    #[serde(default)]
     pub coin: Vec<UtaAccountAssetRsp>,
+    /// 新字段：资产数组（现网返回 `assets`）
+    #[serde(default)]
+    pub assets: Vec<UtaAccountAssetRsp>,
 }
 
 impl UtaAccountRsp {
     pub fn into_account(self) -> Account {
+        // 兼容旧字段(totalEquity)和新字段(accountEquity)
+        let total_equity = self
+            .total_equity
+            .or(self.account_equity)
+            .unwrap_or(Decimal::ZERO);
+        // 兼容旧字段(unrealisedPnl)和新字段(usdtUnrealisedPnl)
+        let unrealised_pn_l = self
+            .unrealised_pn_l
+            .or(self.usdt_unrealised_pnl)
+            .unwrap_or(Decimal::ZERO);
+
+        // 兼容旧字段(coin)和新字段(assets)
+        let mut all_assets = if !self.coin.is_empty() {
+            self.coin
+        } else {
+            self.assets
+        };
+
         let mut account = Account {
             exchange: EXCHANGE,
-            balance: self.total_equity,
-            margin_balance: self.total_equity,
-            unrealized_pnl: self.unrealised_pn_l,
+            balance: total_equity,
+            margin_balance: total_equity,
+            unrealized_pnl: unrealised_pn_l,
             ..Default::default()
         };
-        if let Some(usdt) = self
-            .coin
+        if let Some(usdt) = all_assets
             .iter()
             .find(|asset| asset.coin.eq_ignore_ascii_case(USDT))
         {
@@ -506,7 +538,7 @@ impl UtaAccountRsp {
             account.frozen_balance = usdt.locked;
             account.max_withdraw = usdt.available;
         }
-        account.assets = self.coin.into_iter().map(Into::into).collect();
+        account.assets = all_assets.into_iter().map(Into::into).collect();
         account
     }
 }
