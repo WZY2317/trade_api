@@ -576,7 +576,19 @@ impl UtaPositionReq {
 #[derive(Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct UtaPositionListRsp {
+    /// Bitget 在没有仓位时会返回 {"list": null}，这里把 null 视为 []
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
     pub list: Vec<UtaPositionRsp>,
+}
+
+fn null_to_empty_vec<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::Deserialize<'de>,
+{
+    use serde::de::Error as _;
+    Ok(Option::<Vec<T>>::deserialize(deserializer)?
+        .unwrap_or_else(|| Vec::new()))
 }
 
 #[derive(Deserialize, Debug)]
