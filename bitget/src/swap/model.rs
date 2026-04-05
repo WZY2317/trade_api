@@ -1184,6 +1184,14 @@ impl DepthRsp {
             remote_time_ms: self.timestamp_ms,
         }
     }
+
+    pub fn asks(&self) -> &[(Decimal, Decimal)] {
+        &self.asks
+    }
+
+    pub fn bids(&self) -> &[(Decimal, Decimal)] {
+        &self.bids
+    }
 }
 
 /// 下架的交易对 pr/sz 都是 null

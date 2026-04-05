@@ -18,4 +18,4 @@ pub(super) mod prelude {
 pub(crate) use model::*;
 pub(crate) use rest::bitget_path;
 pub use rest::{BgSwapAsyncRest, BitgetSwapRest};
-pub use ws::{BgSwapAsyncWs, BitgetSwapWs};
+pub use ws::{BgSwapAsyncWs, BitgetSwapWs, DepthLevel};

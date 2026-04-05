@@ -361,6 +361,10 @@ impl BitgetSwapWs {
                         }
                     }
                 }
+                Channel::Books | Channel::Books5 | Channel::Books50 => {
+                    // Full depth channels - currently not handled in sync websocket
+                    log::debug!("received {channel:?} data, but callback not set");
+                }
             };
             let now = common::time();
             if now - last_ping_time > 30 {
@@ -773,7 +777,34 @@ pub enum Channel {
     // 计划委托频道
     OrdersAlgo,
     Positions,
+    Books,
     Books1,
+    Books5,
+    Books50,
+}
+
+/// 深度订阅级别
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DepthLevel {
+    /// 全量深度 (增量更新)
+    Full,
+    /// 1档深度
+    Level1,
+    /// 5档深度
+    Level5,
+    /// 50档深度
+    Level50,
+}
+
+impl DepthLevel {
+    pub fn to_channel(self) -> Channel {
+        match self {
+            DepthLevel::Full => Channel::Books,
+            DepthLevel::Level1 => Channel::Books1,
+            DepthLevel::Level5 => Channel::Books5,
+            DepthLevel::Level50 => Channel::Books50,
+        }
+    }
 }
 
 /// 如果 args 长度为 1 args 的类型需要从数组改成一个 Subscribe map 否则会订阅报错
@@ -1363,6 +1394,8 @@ pub struct BgSwapAsyncWs {
     sub: Subscribe,
     symbol_remote_times: FxHashMap<Symbol, u64>,
     uta_order_filled_amounts: FxHashMap<String, Decimal>,
+    /// 深度订阅级别，默认为 Full (全量深度)
+    depth_level: DepthLevel,
 }
 
 impl Default for BgSwapAsyncWs {
@@ -1395,7 +1428,20 @@ impl BgSwapAsyncWs {
             sub: Subscribe::default(),
             symbol_remote_times: FxHashMap::default(),
             uta_order_filled_amounts: FxHashMap::default(),
+            depth_level: DepthLevel::Full,
         }
+    }
+
+    /// 设置要订阅的深度级别
+    /// 
+    /// # 参数
+    /// - `Full`: 全量深度（包含增量更新）
+    /// - `Level1`: 1档深度 
+    /// - `Level5`: 5档深度
+    /// - `Level50`: 50档深度
+    pub fn set_depth_level(&mut self, level: DepthLevel) -> &mut Self {
+        self.depth_level = level;
+        self
     }
 }
 
@@ -1433,6 +1479,13 @@ impl AsyncWs for BgSwapAsyncWs {
             args.extend(symbols_cvt(
                 symbols.clone(),
                 Channel::Books1,
+                self.inst_type,
+            ));
+        }
+        if sub.depth_cb.is_some() {
+            args.extend(symbols_cvt(
+                symbols.clone(),
+                self.depth_level.to_channel(),
                 self.inst_type,
             ));
         }
@@ -1669,6 +1722,38 @@ impl AsyncWs for BgSwapAsyncWs {
                             }
                         }
                     };
+                }
+                common::time_ms()
+            }
+            Channel::Books | Channel::Books5 | Channel::Books50 => {
+                let depth_list = from_str::<Vec<DepthRsp>>(json)?;
+                if let Some(cb) = self.sub.depth_cb.as_mut() {
+                    let symbol: Symbol = subscribe_params.inst_id.clone().into();
+                    let prefix_mul = swap_prefix_mul_by_base(&symbol.base);
+                    for each in depth_list {
+                        let mut asks = Vec::new();
+                        let mut bids = Vec::new();
+                        for (price, qty) in each.asks() {
+                            asks.push((
+                                prefix_mul.price2base(*price),
+                                prefix_mul.qty2base(*qty),
+                            ));
+                        }
+                        for (price, qty) in each.bids() {
+                            bids.push((
+                                prefix_mul.price2base(*price),
+                                prefix_mul.qty2base(*qty),
+                            ));
+                        }
+                        let order_book = OrderBook {
+                            exchange: EXCHANGE,
+                            symbol: symbol.clone(),
+                            time_ms: each.timestamp_ms,
+                            asks,
+                            bids,
+                        };
+                        cb(order_book).await;
+                    }
                 }
                 common::time_ms()
             }

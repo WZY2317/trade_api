@@ -1793,11 +1793,16 @@ pub struct Depth {
     asks: Vec<(Decimal, Decimal)>,
 }
 impl Depth {
+    pub fn last_update_id(&self) -> u64 {
+        self.last_update_id
+    }
+
     pub fn to_base(self, symbol: Symbol) -> OrderBook {
         let dep = self;
         let prefix_mul = swap_prefix_mul_by_base(&symbol.base);
         OrderBook {
             exchange: EXCHANGE,
+            symbol,
             time_ms: dep.event_time.unwrap_or_else(common::time_ms),
             asks: dep
                 .asks
@@ -2054,7 +2059,7 @@ pub struct LocalOrderBook {
     pub order_book_is_initialized: bool,
     pub is_initialized: bool,
     pub last_update_id: u64,
-    pub pre_update_id: u64,
+    pub prev_final_update_id: u64,
 }
 
 impl LocalOrderBook {
@@ -2067,10 +2072,15 @@ impl LocalOrderBook {
             self.order_book_is_initialized = true;
         }
         if !self.is_initialized {
-            if update.u <= self.last_update_id {
+            if update.u < self.last_update_id {
+                return Ok(None);
+            }
+            if update.U > self.last_update_id {
+                self.order_book_is_initialized = false;
                 return Ok(None);
             } else {
                 self.is_initialized = true;
+                self.prev_final_update_id = self.last_update_id;
             }
         }
         self.order_book_update(update)
@@ -2078,18 +2088,19 @@ impl LocalOrderBook {
 
     fn order_book_update(&mut self, update: DepthUpdate) -> Result<Option<OrderBook>, Error> {
         let prefix_mul = update.s.prefix_mul;
-        let pre_update_id = update.pu;
-        if self.pre_update_id != 0 && pre_update_id != self.pre_update_id {
+        let prev_final_update_id = update.pu;
+        if self.prev_final_update_id != 0 && prev_final_update_id != self.prev_final_update_id {
             log::warn!(
-                "ws depth update pre_update_id not match, pre_update_id: {}, update_id: {}",
-                self.pre_update_id,
-                pre_update_id
+                "ws depth update pu not match, expected previous u: {}, actual pu: {}",
+                self.prev_final_update_id,
+                prev_final_update_id
             );
             self.is_initialized = false;
             self.order_book_is_initialized = false;
             return Ok(None);
         }
-        self.pre_update_id = update.u;
+        self.prev_final_update_id = update.u;
+        self.order_book.time_ms = update.E;
         self.order_book.update(
             update
                 .a
@@ -2134,6 +2145,30 @@ impl From<DepthUpdate> for OrderBook {
 mod tests {
     use super::*;
 
+    fn test_bn_symbol() -> BnSymbol {
+        BnSymbol {
+            inner: Symbol::new("BTC"),
+            prefix_mul: 1,
+            settlement_date: (0, 0, 0),
+        }
+    }
+
+    fn dec(value: i64) -> Decimal {
+        Decimal::new(value, 0)
+    }
+
+    fn test_depth_update(u_first: u64, u_last: u64, pu: u64, ask: Decimal, bid: Decimal) -> DepthUpdate {
+        DepthUpdate {
+            E: 123456789,
+            s: test_bn_symbol(),
+            U: u_first,
+            u: u_last,
+            pu,
+            b: vec![(bid, dec(2))],
+            a: vec![(ask, dec(3))],
+        }
+    }
+
     #[test]
     fn test_symbol_serialize() {
         for symbol in [
@@ -2154,5 +2189,84 @@ mod tests {
     fn test_deserialize_kline() {
         let json = r#"[[1700473020000,"37168.50","37176.30","37161.10","37168.30","100.486",1700473079999,"3734752.24520",1040,"33.895","1259684.28090","0"]]"#;
         sonic_rs::from_str::<Vec<BnKline>>(json).unwrap();
+    }
+
+    #[test]
+    fn test_depth_snapshot_to_base_keeps_symbol() {
+        let symbol = Symbol::new("BTC");
+        let book = Depth {
+            last_update_id: 10,
+            event_time: Some(123),
+            trade_time: None,
+            bids: vec![(dec(100), dec(2))],
+            asks: vec![(dec(101), dec(3))],
+        }
+        .to_base(symbol.clone());
+
+        assert_eq!(book.symbol, symbol);
+        assert_eq!(book.exchange, EXCHANGE);
+        assert_eq!(book.time_ms, 123);
+    }
+
+    #[test]
+    fn test_local_order_book_initialization_matches_binance_docs() {
+        let symbol = Symbol::new("BTC");
+        let mut local = LocalOrderBook {
+            order_book: OrderBook {
+                exchange: EXCHANGE,
+                symbol,
+                time_ms: 1,
+                asks: vec![(dec(101), dec(1))],
+                bids: vec![(dec(100), dec(1))],
+            },
+            order_book_is_initialized: true,
+            is_initialized: false,
+            last_update_id: 100,
+            prev_final_update_id: 0,
+        };
+
+        assert!(local.update(test_depth_update(90, 99, 89, dec(102), dec(99))).unwrap().is_none());
+        assert!(local.order_book_is_initialized);
+        assert!(!local.is_initialized);
+
+        let first = local
+            .update(test_depth_update(99, 101, 100, dec(102), dec(99)))
+            .unwrap()
+            .unwrap();
+        assert!(local.is_initialized);
+        assert_eq!(local.prev_final_update_id, 101);
+        assert_eq!(first.time_ms, 123456789);
+        assert_eq!(first.symbol.base, "BTC");
+
+        let second = local
+            .update(test_depth_update(102, 103, 101, dec(103), dec(98)))
+            .unwrap()
+            .unwrap();
+        assert_eq!(local.prev_final_update_id, 103);
+        assert!(second.asks.iter().any(|level| level.0 == dec(103) && level.1 == dec(3)));
+        assert!(second.bids.iter().any(|level| level.0 == dec(98) && level.1 == dec(2)));
+    }
+
+    #[test]
+    fn test_local_order_book_reinitializes_on_pu_gap() {
+        let symbol = Symbol::new("BTC");
+        let mut local = LocalOrderBook {
+            order_book: OrderBook {
+                exchange: EXCHANGE,
+                symbol,
+                time_ms: 1,
+                asks: vec![(dec(101), dec(1))],
+                bids: vec![(dec(100), dec(1))],
+            },
+            order_book_is_initialized: true,
+            is_initialized: true,
+            last_update_id: 100,
+            prev_final_update_id: 105,
+        };
+
+        let result = local.update(test_depth_update(106, 107, 104, dec(102), dec(99))).unwrap();
+        assert!(result.is_none());
+        assert!(!local.is_initialized);
+        assert!(!local.order_book_is_initialized);
     }
 }

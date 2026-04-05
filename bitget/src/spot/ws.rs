@@ -363,7 +363,7 @@ impl BitgetSpotWs {
             let channel = subscribe_params.channel;
             trace!("{channel:?} {json}");
             match channel {
-                Channel::Books1 => {}
+                Channel::Books | Channel::Books1 | Channel::Books5 | Channel::Books50 => {}
                 Channel::Ticker => {
                     let rsp = from_str::<Vec<TickerRsp>>(json).expect(json);
                     if let Some(cb) = self.callbacks.on_book_ticker.as_mut() {

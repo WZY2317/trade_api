@@ -492,6 +492,39 @@ impl<URL: BnRest> BnAsyncWs<URL> {
             })
             .collect::<Vec<_>>()
     }
+    async fn init_depth_order_books(&mut self, symbols: &[Symbol]) -> Result<(), Error> {
+        if URL::is_spot() {
+            return Ok(());
+        }
+
+        for symbol in symbols {
+            let bn_symbol = BnSymbol::new(symbol.clone(), false);
+            let depth: Depth = self
+                .rest
+                .get(
+                    "/fapi/v1/depth",
+                    &OrderBookReq {
+                        symbol: bn_symbol.clone(),
+                        limit: 1000,
+                    },
+                )
+                .await?;
+            let last_update_id = depth.last_update_id();
+
+            self.local_order_books.insert(
+                bn_symbol.to_string().to_ascii_lowercase(),
+                LocalOrderBook {
+                    order_book: depth.to_base(symbol.clone()),
+                    order_book_is_initialized: true,
+                    is_initialized: false,
+                    last_update_id,
+                    prev_final_update_id: 0,
+                },
+            );
+        }
+
+        Ok(())
+    }
     pub async fn send_params(
         params: Vec<String>,
         sub_or_unsub: bool,
@@ -779,6 +812,9 @@ impl AsyncWs for BnSwapAsyncWs {
             log::trace!("subscribe chunk {chunk:?}");
             Self::send_params(chunk.to_vec(), sub_or_unsub, r, w).await?;
             tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+        if sub.depth_cb.is_some() && sub_or_unsub {
+            self.init_depth_order_books(&sub.symbols).await?;
         }
         self.sub = sub;
         Ok(())

@@ -11,4 +11,4 @@ pub use spot::{
     BitgetSpotWs,
 };
 pub use swap::model as swap_model;
-pub use swap::{BgSwapAsyncRest, BgSwapAsyncWs, BitgetSwapRest, BitgetSwapWs};
+pub use swap::{BgSwapAsyncRest, BgSwapAsyncWs, BitgetSwapRest, BitgetSwapWs, DepthLevel};
