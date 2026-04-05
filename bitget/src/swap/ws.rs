@@ -556,13 +556,13 @@ impl BitgetSwapWs {
                     }
                 }
             }
-            UtaTopic::Books1 => {
+            UtaTopic::Books | UtaTopic::Books1 | UtaTopic::Books5 | UtaTopic::Books50 => {
                 let rsp = sonic_rs::from_str::<Vec<UtaDepthRsp>>(json)?;
                 let symbol = arg
                     .symbol
                     .as_deref()
                     .map(Symbol::new)
-                    .ok_or_else(|| err!("missing symbol in uta public books1"))?;
+                    .ok_or_else(|| err!("missing symbol in uta public books"))?;
                 if let Some(cb) = self.callbacks.on_book_ticker.as_mut() {
                     for each in rsp {
                         cb(each.into_bookticker(symbol.clone()));
@@ -632,7 +632,12 @@ impl BitgetSwapWs {
                     }
                 }
             }
-            UtaTopic::Ticker | UtaTopic::Books1 | UtaTopic::PublicTrade => {}
+            UtaTopic::Ticker
+            | UtaTopic::Books
+            | UtaTopic::Books1
+            | UtaTopic::Books5
+            | UtaTopic::Books50
+            | UtaTopic::PublicTrade => {}
         }
         Ok(())
     }
@@ -805,6 +810,15 @@ impl DepthLevel {
             DepthLevel::Level50 => Channel::Books50,
         }
     }
+
+    pub fn to_uta_topic(self) -> UtaTopic {
+        match self {
+            DepthLevel::Full => UtaTopic::Books,
+            DepthLevel::Level1 => UtaTopic::Books1,
+            DepthLevel::Level5 => UtaTopic::Books5,
+            DepthLevel::Level50 => UtaTopic::Books50,
+        }
+    }
 }
 
 /// 如果 args 长度为 1 args 的类型需要从数组改成一个 Subscribe map 否则会订阅报错
@@ -842,7 +856,10 @@ pub enum UtaTopic {
     Position,
     Order,
     Ticker,
+    Books,
     Books1,
+    Books5,
+    Books50,
     PublicTrade,
 }
 
@@ -1025,6 +1042,28 @@ impl UtaDepthRsp {
             bid_price: prefix_mul.price2base(bid_price),
             local_time_ns: common::time_ns(),
             remote_time_ms: self.ts,
+        }
+    }
+
+    fn into_orderbook(self, symbol: Symbol) -> OrderBook {
+        let prefix_mul = swap_prefix_mul_by_base(&symbol.base);
+        let asks = self
+            .asks
+            .into_iter()
+            .map(|(price, qty)| (prefix_mul.price2base(price), prefix_mul.qty2base(qty)))
+            .collect();
+        let bids = self
+            .bids
+            .into_iter()
+            .map(|(price, qty)| (prefix_mul.price2base(price), prefix_mul.qty2base(qty)))
+            .collect();
+        OrderBook {
+            exchange: EXCHANGE,
+            symbol,
+            time_ms: self.ts,
+            asks,
+            bids,
+            ..Default::default()
         }
     }
 }
@@ -1464,6 +1503,21 @@ impl AsyncWs for BgSwapAsyncWs {
         r: &mut WsRead,
         w: &mut WsWrite,
     ) -> Result<(), Error> {
+        if let Some(level) = sub.depth_level {
+            self.depth_level = match level {
+                ex_core::SubscribeDepthLevel::Full => DepthLevel::Full,
+                ex_core::SubscribeDepthLevel::Level1 => DepthLevel::Level1,
+                ex_core::SubscribeDepthLevel::Level5 => DepthLevel::Level5,
+                ex_core::SubscribeDepthLevel::Level50 => DepthLevel::Level50,
+                ex_core::SubscribeDepthLevel::Level10 => {
+                    return Err(Error::new("bitget depth level10 is not supported"));
+                }
+                ex_core::SubscribeDepthLevel::Level20 => {
+                    return Err(Error::new("bitget depth level20 is not supported"));
+                }
+            };
+        }
+
         if self.config.is_unified {
             return self.subscribe_uta(sub, sub_or_unsub, r, w).await;
         }
@@ -1698,10 +1752,9 @@ impl AsyncWs for BgSwapAsyncWs {
             }
             Channel::Books1 => {
                 let depth_list = from_str::<Vec<DepthRsp>>(json)?;
+                let symbol: Symbol = subscribe_params.inst_id.clone().into();
+                let last_remote_time = self.symbol_remote_times.entry(symbol.clone()).or_insert(0);
                 if let Some(cb) = self.sub.book_ticker_cb.as_mut() {
-                    let symbol: Symbol = subscribe_params.inst_id.clone().into();
-                    let last_remote_time =
-                        self.symbol_remote_times.entry(symbol.clone()).or_insert(0);
                     match cb {
                         ex_core::BooktickerCallback::Sync(cb) => {
                             for each in &depth_list {
@@ -1722,6 +1775,38 @@ impl AsyncWs for BgSwapAsyncWs {
                             }
                         }
                     };
+                }
+                if let Some(cb) = self.sub.depth_cb.as_mut() {
+                    let prefix_mul = swap_prefix_mul_by_base(&symbol.base);
+                    for each in &depth_list {
+                        if each.timestamp_ms < *last_remote_time {
+                            continue;
+                        }
+                        *last_remote_time = each.timestamp_ms;
+                        let mut asks = Vec::new();
+                        let mut bids = Vec::new();
+                        for (price, qty) in each.asks() {
+                            asks.push((
+                                prefix_mul.price2base(*price),
+                                prefix_mul.qty2base(*qty),
+                            ));
+                        }
+                        for (price, qty) in each.bids() {
+                            bids.push((
+                                prefix_mul.price2base(*price),
+                                prefix_mul.qty2base(*qty),
+                            ));
+                        }
+                        cb(OrderBook {
+                            exchange: EXCHANGE,
+                            symbol: symbol.clone(),
+                            time_ms: each.timestamp_ms,
+                            asks,
+                            bids,
+                            ..Default::default()
+                        })
+                        .await;
+                    }
                 }
                 common::time_ms()
             }
@@ -1809,6 +1894,13 @@ impl BgSwapAsyncWs {
                     args.extend(uta_symbols_cvt(
                         symbols.clone(),
                         UtaTopic::Books1,
+                        self.inst_type,
+                    ));
+                }
+                if sub.depth_cb.is_some() {
+                    args.extend(uta_symbols_cvt(
+                        symbols.clone(),
+                        self.depth_level.to_uta_topic(),
                         self.inst_type,
                     ));
                 }
@@ -2030,15 +2122,25 @@ impl BgSwapAsyncWs {
                 }
                 rsp.last().map(|v| v.ts).unwrap_or_else(common::time_ms)
             }
-            UtaTopic::Books1 => {
+            UtaTopic::Books | UtaTopic::Books1 | UtaTopic::Books5 | UtaTopic::Books50 => {
                 let rsp = sonic_rs::from_str::<Vec<UtaDepthRsp>>(json)?;
                 let symbol = uta_symbol(
                     arg.symbol
                         .as_deref()
-                        .ok_or_else(|| err!("missing symbol in unified books1"))?,
+                        .ok_or_else(|| err!("missing symbol in unified books"))?,
                 )?;
                 let last_remote_time = self.symbol_remote_times.entry(symbol.clone()).or_insert(0);
-                if let Some(cb) = self.sub.book_ticker_cb.as_mut() {
+                if let Some(cb) = self.sub.depth_cb.as_mut() {
+                    for each in &rsp {
+                        if each.ts < *last_remote_time {
+                            continue;
+                        }
+                        *last_remote_time = each.ts;
+                        cb(each.clone().into_orderbook(symbol.clone())).await;
+                    }
+                }
+                if matches!(arg.topic, UtaTopic::Books1) {
+                    if let Some(cb) = self.sub.book_ticker_cb.as_mut() {
                     match cb {
                         ex_core::BooktickerCallback::Sync(cb) => {
                             for each in &rsp {
@@ -2058,6 +2160,7 @@ impl BgSwapAsyncWs {
                                 cb(each.clone().into_bookticker(symbol.clone())).await;
                             }
                         }
+                    }
                     }
                 }
                 rsp.last().map(|v| v.ts).unwrap_or_else(common::time_ms)

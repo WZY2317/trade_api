@@ -2060,27 +2060,40 @@ pub struct LocalOrderBook {
     pub is_initialized: bool,
     pub last_update_id: u64,
     pub prev_final_update_id: u64,
+    /// 异步路径收到 pu 不匹配或快照过旧时设为 true，
+    /// 由调用方（ws.rs）负责异步拉新快照后调用 set_snapshot() 清除此标志
+    pub needs_reinit: bool,
 }
 
 impl LocalOrderBook {
+    /// 由 ws.rs 在异步路径拿到新快照后调用
+    pub fn set_snapshot(&mut self, last_update_id: u64, order_book: OrderBook) {
+        self.last_update_id = last_update_id;
+        self.order_book = order_book;
+        self.order_book_is_initialized = true;
+        self.is_initialized = false;
+        self.prev_final_update_id = 0;
+        self.needs_reinit = false;
+    }
+
     pub fn update(&mut self, update: DepthUpdate) -> Result<Option<OrderBook>, Error> {
         if !self.order_book_is_initialized {
-            let symbol = update.s.inner.clone();
-            let depth = BinanceSwapRest::new(ExConfig::default()).order_book(&symbol, 1000)?;
-            self.last_update_id = depth.last_update_id;
-            self.order_book = depth.to_base(symbol);
-            self.order_book_is_initialized = true;
+            // 快照尚未就绪，由调用方异步初始化后再调 update()
+            return Ok(None);
         }
         if !self.is_initialized {
             if update.u < self.last_update_id {
                 return Ok(None);
             }
             if update.U > self.last_update_id {
-                self.order_book_is_initialized = false;
+                // 快照已过旧，通知调用方需要重新拉取
+                self.needs_reinit = true;
                 return Ok(None);
             } else {
                 self.is_initialized = true;
-                self.prev_final_update_id = self.last_update_id;
+                // 不设置 prev_final_update_id，保持为 0
+                // 这样第一条有效消息（pu 指向快照前某批次，必然 != lastUpdateId）
+                // 不会触发 pu 检查，而是从第二条消息开始建立 pu 链
             }
         }
         self.order_book_update(update)
@@ -2095,8 +2108,11 @@ impl LocalOrderBook {
                 self.prev_final_update_id,
                 prev_final_update_id
             );
+            // 不重置 order_book_is_initialized，避免触发阻塞 REST 调用
+            // 置 needs_reinit 由上层异步路径处理重新初始化
+            self.needs_reinit = true;
             self.is_initialized = false;
-            self.order_book_is_initialized = false;
+            self.prev_final_update_id = 0;
             return Ok(None);
         }
         self.prev_final_update_id = update.u;
@@ -2131,12 +2147,21 @@ pub struct DepthUpdate {
 
 impl From<DepthUpdate> for OrderBook {
     fn from(v: DepthUpdate) -> Self {
+        let prefix_mul = v.s.prefix_mul;
         Self {
             exchange: EXCHANGE,
             time_ms: v.E,
             symbol: v.s.into(),
-            asks: v.a,
-            bids: v.b,
+            asks: v
+                .a
+                .into_iter()
+                .map(|(p, q)| (prefix_mul.price2base(p), prefix_mul.qty2base(q)))
+                .collect(),
+            bids: v
+                .b
+                .into_iter()
+                .map(|(p, q)| (prefix_mul.price2base(p), prefix_mul.qty2base(q)))
+                .collect(),
         }
     }
 }
@@ -2223,6 +2248,7 @@ mod tests {
             is_initialized: false,
             last_update_id: 100,
             prev_final_update_id: 0,
+            needs_reinit: false,
         };
 
         assert!(local.update(test_depth_update(90, 99, 89, dec(102), dec(99))).unwrap().is_none());
@@ -2262,11 +2288,82 @@ mod tests {
             is_initialized: true,
             last_update_id: 100,
             prev_final_update_id: 105,
+            needs_reinit: false,
         };
 
         let result = local.update(test_depth_update(106, 107, 104, dec(102), dec(99))).unwrap();
         assert!(result.is_none());
         assert!(!local.is_initialized);
-        assert!(!local.order_book_is_initialized);
+        // order_book_is_initialized 保持 true，避免触发阻塞 REST；由调用方异步处理重新初始化
+        assert!(local.order_book_is_initialized);
+        assert!(local.needs_reinit);
+    }
+
+    /// 验证初始化后第一条消息的 pu < lastUpdateId 不会触发 warn 循环
+    /// （Binance 快照的 lastUpdateId 永远不等于第一条有效消息的 pu）
+    #[test]
+    fn test_first_message_pu_less_than_last_update_id_no_reinit() {
+        let symbol = Symbol::new("BTC");
+        let mut local = LocalOrderBook {
+            order_book: OrderBook {
+                exchange: EXCHANGE,
+                symbol,
+                time_ms: 1,
+                asks: vec![(dec(101), dec(1))],
+                bids: vec![(dec(100), dec(1))],
+            },
+            order_book_is_initialized: true,
+            is_initialized: false,
+            last_update_id: 100,
+            prev_final_update_id: 0,
+            needs_reinit: false,
+        };
+
+        // pu=85 < lastUpdateId=100：真实 Binance 场景下第一条有效消息的 pu 总是 < lastUpdateId
+        let first = local
+            .update(test_depth_update(95, 105, 85, dec(102), dec(99)))
+            .unwrap()
+            .unwrap();
+        assert!(local.is_initialized);
+        assert!(!local.needs_reinit, "first message with pu < lastUpdateId should NOT trigger needs_reinit");
+        assert_eq!(local.prev_final_update_id, 105);
+        assert_eq!(first.symbol.base, "BTC");
+
+        // 第二条消息 pu=105 = 上一条 u=105，应该正常处理不报 warn
+        let second = local
+            .update(test_depth_update(106, 110, 105, dec(103), dec(98)))
+            .unwrap()
+            .unwrap();
+        assert!(!local.needs_reinit);
+        assert_eq!(local.prev_final_update_id, 110);
+        let _ = second;
+    }
+
+    #[test]
+    fn test_partial_depth_into_orderbook_applies_prefix_mul() {
+        let prefix_mul = 1000u16;
+        let raw_bid = (Decimal::new(1000, 0), Decimal::new(2000, 0));
+        let raw_ask = (Decimal::new(3000, 0), Decimal::new(4000, 0));
+        let update = DepthUpdate {
+            E: 123,
+            s: BnSymbol {
+                inner: Symbol::new("SHIB"),
+                prefix_mul,
+                settlement_date: (0, 0, 0),
+            },
+            U: 1,
+            u: 2,
+            pu: 0,
+            b: vec![raw_bid],
+            a: vec![raw_ask],
+        };
+
+        let order_book: OrderBook = update.into();
+
+        assert_eq!(order_book.symbol.base, "SHIB");
+        assert_eq!(order_book.bids[0].0, prefix_mul.price2base(raw_bid.0));
+        assert_eq!(order_book.bids[0].1, prefix_mul.qty2base(raw_bid.1));
+        assert_eq!(order_book.asks[0].0, prefix_mul.price2base(raw_ask.0));
+        assert_eq!(order_book.asks[0].1, prefix_mul.qty2base(raw_ask.1));
     }
 }

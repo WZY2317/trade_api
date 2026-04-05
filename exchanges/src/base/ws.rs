@@ -300,6 +300,7 @@ pub async fn bitget_ws_dispatch(
         match op {
             WsOperate::Subscribe(mut sub) => {
                 let has_public = sub.book_ticker_cb.is_some()
+                    || sub.depth_cb.is_some()
                     || sub.mark_price_cb.is_some()
                     || sub.funding_rate_cb.is_some()
                     || sub.single_trade_update_cb.is_some();
@@ -311,9 +312,11 @@ pub async fn bitget_ws_dispatch(
                 if has_public {
                     let public_sub = Subscribe {
                         book_ticker_cb: std::mem::take(&mut sub.book_ticker_cb),
+                        depth_cb: std::mem::take(&mut sub.depth_cb),
                         funding_rate_cb: std::mem::take(&mut sub.funding_rate_cb),
                         mark_price_cb: std::mem::take(&mut sub.mark_price_cb),
                         single_trade_update_cb: std::mem::take(&mut sub.single_trade_update_cb),
+                        depth_level: sub.depth_level,
                         symbols: sub.symbols.clone(),
                         is_all_symbol: sub.is_all_symbol,
                         ..Default::default()
@@ -345,6 +348,7 @@ pub async fn bitget_ws_dispatch(
             }
             WsOperate::Unsubscribe(mut sub) => {
                 let has_public = sub.book_ticker_cb.is_some()
+                    || sub.depth_cb.is_some()
                     || sub.mark_price_cb.is_some()
                     || sub.funding_rate_cb.is_some()
                     || sub.single_trade_update_cb.is_some();
@@ -356,9 +360,11 @@ pub async fn bitget_ws_dispatch(
                 if has_public {
                     let public_sub = Subscribe {
                         book_ticker_cb: std::mem::take(&mut sub.book_ticker_cb),
+                        depth_cb: std::mem::take(&mut sub.depth_cb),
                         funding_rate_cb: std::mem::take(&mut sub.funding_rate_cb),
                         mark_price_cb: std::mem::take(&mut sub.mark_price_cb),
                         single_trade_update_cb: std::mem::take(&mut sub.single_trade_update_cb),
+                        depth_level: sub.depth_level,
                         symbols: sub.symbols.clone(),
                         is_all_symbol: sub.is_all_symbol,
                         ..Default::default()
@@ -516,6 +522,7 @@ pub async fn huobi_ws_dispatch(
                 if sub.depth_cb.is_some() {
                     let sub = Subscribe {
                         depth_cb: std::mem::take(&mut sub.depth_cb),
+                        depth_level: sub.depth_level,
                         symbols: sub.symbols.clone(),
                         is_all_symbol: sub.is_all_symbol,
                         ..Default::default()
@@ -568,6 +575,7 @@ pub async fn huobi_ws_dispatch(
                 if sub.depth_cb.is_some() {
                     let sub = Subscribe {
                         depth_cb: std::mem::take(&mut sub.depth_cb),
+                        depth_level: sub.depth_level,
                         symbols: sub.symbols.clone(),
                         is_all_symbol: sub.is_all_symbol,
                         ..Default::default()
@@ -976,7 +984,8 @@ impl AsyncWebsocket {
 
         subscribe.symbols = symbols;
     }
-    pub fn subscribe_depth_sync<F, Fut>(&self, symbols: Vec<Symbol>, f: F)
+
+    pub fn subscribe_depth_async<F, Fut>(&self, symbols: Vec<Symbol>, f: F)
     where
         F: Fn(OrderBook) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = ()> + Send + 'static,
@@ -987,6 +996,32 @@ impl AsyncWebsocket {
 
         subscribe.symbols = symbols;
     }
+
+    pub fn subscribe_depth_with_level<F, Fut>(
+        &self,
+        symbols: Vec<Symbol>,
+        level: SubscribeDepthLevel,
+        f: F,
+    ) where
+        F: Fn(OrderBook) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        self.validate_symbols(&symbols);
+        let mut subscribe = self.subscribe.try_lock().unwrap();
+        subscribe.depth_cb = Some(Box::new(move |x| Box::pin(f(x))));
+        subscribe.depth_level = Some(level);
+        subscribe.symbols = symbols;
+    }
+
+    #[deprecated(note = "renamed to subscribe_depth_async")]
+    pub fn subscribe_depth_sync<F, Fut>(&self, symbols: Vec<Symbol>, f: F)
+    where
+        F: Fn(OrderBook) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        self.subscribe_depth_async(symbols, f);
+    }
+
     fn validate_symbols(&self, symbols: &Vec<Symbol>) {
         let subscribe = self.subscribe.try_lock().unwrap();
         if subscribe.symbols.is_empty() {

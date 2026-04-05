@@ -145,6 +145,16 @@ pub enum ForceOrderCallback {
     Async(AsyncForceOrderCb),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubscribeDepthLevel {
+    Full,
+    Level1,
+    Level5,
+    Level10,
+    Level20,
+    Level50,
+}
+
 #[derive(Default)]
 pub struct Subscribe {
     /// ws connection status change
@@ -168,6 +178,7 @@ pub struct Subscribe {
     pub plan_order_cb: Option<AsyncPlanOrderCb>,
     pub kline_cb: Option<(String, KlineCallBack)>,
     pub force_order_cb: Option<ForceOrderCallback>,
+    pub depth_level: Option<SubscribeDepthLevel>,
     pub symbols: Vec<Symbol>,
     pub is_all_symbol: bool,
 }

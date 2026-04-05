@@ -450,6 +450,7 @@ pub struct BnAsyncWs<URL: BnRest> {
     pub listen_key_created_at: u64,
     pub rest: BnAsyncRest<URL>,
     pub local_order_books: FxHashMap<String, LocalOrderBook>,
+    pub depth_level: DepthLevel,
 }
 
 impl<URL: BnRest> BnAsyncWs<URL> {
@@ -460,6 +461,7 @@ impl<URL: BnRest> BnAsyncWs<URL> {
             listen_key_created_at: 0,
             rest: BnAsyncRest::new(conf),
             local_order_books: FxHashMap::default(),
+            depth_level: DepthLevel::Full,
         }
     }
     pub(crate) fn ws_url(&self) -> ws_tool::http::Uri {
@@ -497,6 +499,7 @@ impl<URL: BnRest> BnAsyncWs<URL> {
             return Ok(());
         }
 
+        let limit = self.depth_level.rest_depth_limit();
         for symbol in symbols {
             let bn_symbol = BnSymbol::new(symbol.clone(), false);
             let depth: Depth = self
@@ -505,7 +508,7 @@ impl<URL: BnRest> BnAsyncWs<URL> {
                     "/fapi/v1/depth",
                     &OrderBookReq {
                         symbol: bn_symbol.clone(),
-                        limit: 1000,
+                        limit,
                     },
                 )
                 .await?;
@@ -519,6 +522,7 @@ impl<URL: BnRest> BnAsyncWs<URL> {
                     is_initialized: false,
                     last_update_id,
                     prev_final_update_id: 0,
+                    needs_reinit: false,
                 },
             );
         }
@@ -688,16 +692,53 @@ impl<URL: BnRest> BnAsyncWs<URL> {
             (_, DEPTH) => {
                 let payload = sonic_rs::from_str::<DepthUpdate>(json)?;
                 msg_time = Some(payload.E / 1000);
+                let key = symbol.to_string();
+
+                // 检查是否需要异步重新拉取快照（pu 不匹配或快照过旧时置 needs_reinit）
+                let needs_reinit = self
+                    .local_order_books
+                    .get(&key)
+                    .map(|b| b.needs_reinit || !b.order_book_is_initialized)
+                    .unwrap_or(false);
+
+                if needs_reinit {
+                    let bn_symbol = BnSymbol::new(payload.s.inner.clone(), false);
+                    let depth: Depth = self
+                        .rest
+                        .get(
+                            "/fapi/v1/depth",
+                            &OrderBookReq {
+                                symbol: bn_symbol,
+                                limit: 1000,
+                            },
+                        )
+                        .await?;
+                    let last_update_id = depth.last_update_id();
+                    let ob = depth.to_base(payload.s.inner.clone());
+                    self.local_order_books
+                        .entry(key.clone())
+                        .or_default()
+                        .set_snapshot(last_update_id, ob);
+                }
 
                 if let Some(od) = self
                     .local_order_books
-                    .entry(symbol.to_string())
+                    .entry(key)
                     .or_default()
                     .update(payload)?
                 {
                     if let Some(ref cb) = self.sub.depth_cb {
                         cb(od).await;
                     }
+                }
+            }
+            (_, channel) if channel.starts_with("depth") => {
+                // partial depth stream（depth5/10/20@100ms）每条消息都是全量快照，
+                // 不需要 pu 序号追踪，直接转换后推给回调
+                let payload = sonic_rs::from_str::<DepthUpdate>(json)?;
+                msg_time = Some(payload.E / 1000);
+                if let Some(ref cb) = self.sub.depth_cb {
+                    cb(payload.into()).await;
                 }
             }
 
@@ -744,6 +785,41 @@ pub const DEPTH: &str = "depth@100ms";
 pub const TRADE: &str = "trade";
 pub const FORCE_ORDER: &str = "forceOrder";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DepthLevel {
+    Full,
+    Level5,
+    Level10,
+    Level20,
+}
+
+impl DepthLevel {
+    fn ws_stream_suffix(self) -> &'static str {
+        match self {
+            DepthLevel::Full => DEPTH,
+            DepthLevel::Level5 => "depth5@100ms",
+            DepthLevel::Level10 => "depth10@100ms",
+            DepthLevel::Level20 => "depth20@100ms",
+        }
+    }
+
+    fn rest_depth_limit(self) -> u32 {
+        match self {
+            DepthLevel::Full => 1000,
+            DepthLevel::Level5 => 5,
+            DepthLevel::Level10 => 10,
+            DepthLevel::Level20 => 20,
+        }
+    }
+}
+
+impl BnAsyncWs<BnSwap> {
+    pub fn set_depth_level(&mut self, level: DepthLevel) -> &mut Self {
+        self.depth_level = level;
+        self
+    }
+}
+
 impl AsyncWs for BnSwapAsyncWs {
     fn exchange(&self) -> Exchange {
         EXCHANGE
@@ -758,6 +834,21 @@ impl AsyncWs for BnSwapAsyncWs {
         r: &mut WsRead,
         w: &mut WsWrite,
     ) -> Result<(), Error> {
+        if let Some(level) = sub.depth_level {
+            self.depth_level = match level {
+                ex_core::SubscribeDepthLevel::Full => DepthLevel::Full,
+                ex_core::SubscribeDepthLevel::Level5 => DepthLevel::Level5,
+                ex_core::SubscribeDepthLevel::Level10 => DepthLevel::Level10,
+                ex_core::SubscribeDepthLevel::Level20 => DepthLevel::Level20,
+                ex_core::SubscribeDepthLevel::Level1 => {
+                    return Err(Error::new("binance depth level1 is not supported"));
+                }
+                ex_core::SubscribeDepthLevel::Level50 => {
+                    return Err(Error::new("binance depth level50 is not supported"));
+                }
+            };
+        }
+
         let mut params = Vec::new();
         let symbols = Self::symbols_convert(&sub.symbols);
         if sub.book_ticker_cb.is_some() {
@@ -771,7 +862,7 @@ impl AsyncWs for BnSwapAsyncWs {
         }
         if sub.depth_cb.is_some() {
             for symbol in &symbols {
-                params.push(format!("{symbol}@{DEPTH}"));
+                params.push(format!("{symbol}@{}", self.depth_level.ws_stream_suffix()));
             }
         }
         if sub.mark_price_cb.is_some() || sub.funding_rate_cb.is_some() {
@@ -840,5 +931,27 @@ fn parse_stream_name(stream: &str) -> (&str, &str) {
             // e.g. !BookTicker
             ("", stream.trim_start_matches('!'))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_stream_name, DepthLevel};
+
+    #[test]
+    fn test_depth_level5_stream_suffix() {
+        assert_eq!(DepthLevel::Level5.ws_stream_suffix(), "depth5@100ms");
+    }
+
+    #[test]
+    fn test_depth_level5_rest_limit() {
+        assert_eq!(DepthLevel::Level5.rest_depth_limit(), 5);
+    }
+
+    #[test]
+    fn test_parse_partial_depth_stream_name() {
+        let (symbol, channel) = parse_stream_name("btcusdt@depth5@100ms");
+        assert_eq!(symbol, "btcusdt");
+        assert_eq!(channel, "depth5@100ms");
     }
 }

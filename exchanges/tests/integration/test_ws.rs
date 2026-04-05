@@ -1,6 +1,8 @@
 #![allow(deprecated)]
 mod async_swap {
-    use ex_core::{ExConfig, Exchange, ForceOrder, Subscribe, Symbol, WsOperate};
+    use ex_core::{
+        ExConfig, Exchange, ForceOrder, Subscribe, SubscribeDepthLevel, Symbol, WsOperate,
+    };
     use exchanges::{base::ws_main_loop, AsyncWebsocket};
 
     use crate::config::CONFIG;
@@ -36,22 +38,123 @@ mod async_swap {
         async_ws.run().await;
     }
     #[tokio::test]
-    #[ignore = "need http proxy and api key"]
+    // #[ignore = "need http proxy and api key"]
     async fn test_orderbook() {
         common::init_logger();
         log::info!("test_orderbook");
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<u64>();
+        let tx_for_cb = tx.clone();
         let f = move |x: ex_core::OrderBook| {
+            let tx = tx_for_cb.clone();
             let future = async move {
-                log::info!("{:?}", x);
+                // log::info!("{:?}", x);
                 println!("{:?}", x);
                 dbg!(&x);
+                let _ = tx.send(x.time_ms);
             };
             Box::pin(future)
         };
-        let async_ws = AsyncWebsocket::default();
-        async_ws.subscribe_depth_sync(vec![Symbol::default(), Symbol::new("TRUMP")], f);
-        async_ws.run().await;
+        let config = ExConfig{
+            is_unified:true,
+            ..Default::default()
+        };
+        let async_ws = AsyncWebsocket::new(Exchange::BitgetSwap, config);
+        async_ws.subscribe_depth_with_level(
+            vec![Symbol::default(), Symbol::new("TRUMP")],
+            SubscribeDepthLevel::Level5,
+            f,
+        );
+        let run_handle = tokio::spawn(async move {
+            async_ws.run().await;
+        });
+
+        let recv = tokio::time::timeout(tokio::time::Duration::from_secs(20), rx.recv())
+            .await
+            .expect("timed out waiting for bitget orderbook callback");
+
+        // Keep one sender alive in this scope so callback not firing reports timeout
+        // instead of channel-closed false negative.
+        let _tx_guard = tx;
+        assert!(recv.is_some(), "bitget orderbook callback channel closed unexpectedly");
+        run_handle.abort();
     }
+
+    #[tokio::test]
+    #[ignore = "need http proxy and api key"]
+    async fn test_bitget_uta_books1_frequency() {
+        common::init_logger();
+        log::info!("test_bitget_uta_books1_frequency");
+
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<u64>();
+        let tx_for_cb = tx.clone();
+        let f = move |x: ex_core::OrderBook| {
+            let tx = tx_for_cb.clone();
+            let future = async move {
+                let _ = tx.send(x.time_ms);
+            };
+            Box::pin(future)
+        };
+
+        let config = ExConfig {
+            is_unified: true,
+            ..Default::default()
+        };
+        let async_ws = AsyncWebsocket::new(Exchange::BitgetSwap, config);
+        async_ws.subscribe_depth_with_level(
+            vec![Symbol::new("BTC")],
+            SubscribeDepthLevel::Level1,
+            f,
+        );
+
+        let run_handle = tokio::spawn(async move {
+            async_ws.run().await;
+        });
+
+        let mut prev_ts: Option<u64> = None;
+        let mut deltas_ms = Vec::new();
+        let mut recv_count = 0usize;
+        let started = std::time::Instant::now();
+
+        while started.elapsed() < tokio::time::Duration::from_secs(20) && deltas_ms.len() < 300 {
+            let msg = tokio::time::timeout(tokio::time::Duration::from_secs(3), rx.recv())
+                .await
+                .expect("timed out waiting for books1 callback")
+                .expect("books1 callback channel closed unexpectedly");
+
+            recv_count += 1;
+            if let Some(prev) = prev_ts {
+                if msg > prev {
+                    deltas_ms.push(msg - prev);
+                }
+            }
+            prev_ts = Some(msg);
+        }
+
+        run_handle.abort();
+        let _tx_guard = tx;
+
+        assert!(recv_count >= 50, "received too few books1 callbacks: {recv_count}");
+        assert!(
+            !deltas_ms.is_empty(),
+            "failed to collect valid inter-message interval samples"
+        );
+
+        deltas_ms.sort_unstable();
+        let min = deltas_ms[0];
+        let p50 = deltas_ms[deltas_ms.len() / 2];
+        let p95 = deltas_ms[deltas_ms.len() * 95 / 100];
+        let avg = deltas_ms.iter().sum::<u64>() as f64 / deltas_ms.len() as f64;
+
+        println!(
+            "books1 frequency stats: samples={}, recv_count={}, min={}ms, p50={}ms, p95={}ms, avg={:.3}ms",
+            deltas_ms.len(), recv_count, min, p50, p95, avg
+        );
+
+        // 1ms 频率在真实网络环境会有抖动，这里用宽松阈值做可执行验证。
+        assert!(min <= 1, "books1 min interval > 1ms, min={min}ms");
+        assert!(p50 <= 5, "books1 median interval too high, p50={p50}ms");
+    }
+
     #[tokio::test]
     #[ignore = "need http proxy and api key"]
     async fn test_depth() {

@@ -1,45 +1,206 @@
-use std::time::Duration;
+use binance::{BnSwapAsyncWs, DepthLevel};
+use ex_core::{AsyncWs, ExConfig, Subscribe, Symbol};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-use ex_core::ws_connect_async;
-use ws_tool::frame::OpCode;
+async fn run_ws_once(ws: &mut BnSwapAsyncWs, sub: Subscribe, msg_limit: usize) {
+    let uri = ws.ws_uri();
+    let mut got = 0usize;
+    let mut retry = 0usize;
+    let mut pending_sub = Some(sub);
+
+    while got < msg_limit {
+        let (mut r, mut w) = match ex_core::ws_connect_async(&uri, None).await {
+            Ok(x) => x,
+            Err(err) => {
+                retry += 1;
+                assert!(retry <= 8, "ws connect failed too many times: {err}");
+                continue;
+            }
+        };
+
+        let subscribe = pending_sub
+            .take()
+            .unwrap_or_else(|| ws.take_prev_subscribe_when_reconnect());
+
+        if let Err(err) = ws.subscribe(subscribe, true, &mut r, &mut w).await {
+            retry += 1;
+            assert!(retry <= 8, "ws subscribe failed too many times: {err}");
+            continue;
+        }
+
+        loop {
+            let data = match r.receive().await {
+                Ok((_, data)) => data,
+                Err(_) => {
+                    break;
+                }
+            };
+
+            if data == b"pong" {
+                continue;
+            }
+            if ws.on_msg(data).await.ok().flatten().is_some() {
+                got += 1;
+                if got >= msg_limit {
+                    return;
+                }
+            }
+        }
+
+        retry += 1;
+        assert!(retry <= 8, "ws disconnected too many times before enough messages");
+    }
+}
+
+async fn run_ws_once_until_depth_cb(
+    ws: &mut BnSwapAsyncWs,
+    sub: Subscribe,
+    depth_cb_count: Arc<AtomicUsize>,
+    cb_limit: usize,
+) {
+    let uri = ws.ws_uri();
+    let mut retry = 0usize;
+    let mut pending_sub = Some(sub);
+
+    while depth_cb_count.load(Ordering::Relaxed) < cb_limit {
+        let (mut r, mut w) = match ex_core::ws_connect_async(&uri, None).await {
+            Ok(x) => x,
+            Err(err) => {
+                retry += 1;
+                assert!(retry <= 8, "ws connect failed too many times: {err}");
+                continue;
+            }
+        };
+
+        let subscribe = pending_sub
+            .take()
+            .unwrap_or_else(|| ws.take_prev_subscribe_when_reconnect());
+
+        if let Err(err) = ws.subscribe(subscribe, true, &mut r, &mut w).await {
+            retry += 1;
+            assert!(retry <= 8, "ws subscribe failed too many times: {err}");
+            continue;
+        }
+
+        loop {
+            let data = match r.receive().await {
+                Ok((_, data)) => data,
+                Err(_) => {
+                    break;
+                }
+            };
+
+            if data == b"pong" {
+                continue;
+            }
+
+            let _ = ws.on_msg(data).await;
+            if depth_cb_count.load(Ordering::Relaxed) >= cb_limit {
+                return;
+            }
+        }
+
+        retry += 1;
+        assert!(retry <= 8, "ws disconnected too many times before enough callback messages");
+    }
+}
 
 #[tokio::test]
 #[ignore = "hits live Binance futures websocket"]
-async fn test_binance_swap_depth_live() {
-    let uri = "wss://fstream.binance.com/stream".parse().unwrap();
-    let (mut r, mut w) = ws_connect_async(&uri, None).await.unwrap();
-    w.send(
-        OpCode::Text,
-        br#"{"method":"SUBSCRIBE","params":["btcusdt@depth@100ms"],"id":1}"#,
-    )
-    .await
-    .unwrap();
+async fn test_depth_full() {
+    let config = ExConfig::default();
+    let mut ws = BnSwapAsyncWs::new(config);
+    ws.set_depth_level(DepthLevel::Full);
 
-    let started = std::time::Instant::now();
-    while started.elapsed() < Duration::from_secs(20) {
-        let (_, data) = tokio::time::timeout(Duration::from_secs(10), r.receive())
-            .await
-            .expect("timed out waiting for live Binance websocket data")
-            .expect("failed to receive live Binance websocket data");
+    let mut sub = Subscribe::default();
+    sub.symbols = vec![Symbol::new("BTC")];
+    sub.depth_cb = Some(Box::new(|order_book| {
+        Box::pin(async move {
+            println!("Full Depth - Symbol: {:?}", order_book.symbol);
+            println!("  asks: {}, bids: {}", order_book.asks.len(), order_book.bids.len());
+            assert!(!order_book.asks.is_empty());
+            assert!(!order_book.bids.is_empty());
+        })
+    }));
 
-        if data == b"pong" {
-            continue;
-        }
+    run_ws_once(&mut ws, sub, 3).await;
+}
 
-        let json = std::str::from_utf8(data).expect("failed to decode live Binance websocket json");
-        if json.contains("\"result\"") {
-            continue;
-        }
+#[tokio::test]
+#[ignore = "hits live Binance futures websocket"]
+async fn test_depth_level5() {
+    let config = ExConfig::default();
+    let mut ws = BnSwapAsyncWs::new(config);
+    ws.set_depth_level(DepthLevel::Level5);
+    let depth_cb_count = Arc::new(AtomicUsize::new(0));
 
-        assert!(json.contains("\"stream\":\"btcusdt@depth@100ms\""));
-        assert!(json.contains("\"e\":\"depthUpdate\""));
-        assert!(json.contains("\"s\":\"BTCUSDT\""));
-        assert!(json.contains("\"b\":[["), "live depth payload has no bids: {json}");
-        assert!(json.contains("\"a\":[["), "live depth payload has no asks: {json}");
+    let mut sub = Subscribe::default();
+    sub.symbols = vec![Symbol::new("BTC")];
+    let depth_cb_count_for_cb = depth_cb_count.clone();
+    sub.depth_cb = Some(Box::new(move |order_book| {
+        let depth_cb_count = depth_cb_count_for_cb.clone();
+        Box::pin(async move {
+            println!("Level 5 Depth - Symbol: {:?}", order_book.symbol);
+            println!("  Top 5 Asks:");
+            for (idx, (price, qty)) in order_book.asks.iter().take(5).enumerate() {
+                println!("    {}. {} @ {}", idx + 1, *price, *qty);
+            }
+            println!("  Top 5 Bids:");
+            for (idx, (price, qty)) in order_book.bids.iter().take(5).enumerate() {
+                println!("    {}. {} @ {}", idx + 1, *price, *qty);
+            }
+            assert!(!order_book.asks.is_empty());
+            assert!(!order_book.bids.is_empty());
+            depth_cb_count.fetch_add(1, Ordering::Relaxed);
+        })
+    }));
 
-        println!("live depth payload: {}", json);
-        return;
-    }
+    run_ws_once_until_depth_cb(&mut ws, sub, depth_cb_count.clone(), 3).await;
+    assert!(
+        depth_cb_count.load(Ordering::Relaxed) >= 3,
+        "depth callback was not triggered enough times"
+    );
+}
 
-    panic!("timed out waiting for a live Binance depth payload");
+#[tokio::test]
+#[ignore = "hits live Binance futures websocket"]
+async fn test_depth_level10() {
+    let config = ExConfig::default();
+    let mut ws = BnSwapAsyncWs::new(config);
+    ws.set_depth_level(DepthLevel::Level10);
+
+    let mut sub = Subscribe::default();
+    sub.symbols = vec![Symbol::new("BTC")];
+    sub.depth_cb = Some(Box::new(|order_book| {
+        Box::pin(async move {
+            println!("Level 10 Depth - Symbol: {:?}", order_book.symbol);
+            println!("  asks: {}, bids: {}", order_book.asks.len(), order_book.bids.len());
+            assert!(!order_book.asks.is_empty());
+            assert!(!order_book.bids.is_empty());
+        })
+    }));
+    
+    run_ws_once(&mut ws, sub, 3).await;
+}
+
+#[tokio::test]
+#[ignore = "hits live Binance futures websocket"]
+async fn test_depth_level20() {
+    let config = ExConfig::default();
+    let mut ws = BnSwapAsyncWs::new(config);
+    ws.set_depth_level(DepthLevel::Level20);
+
+    let mut sub = Subscribe::default();
+    sub.symbols = vec![Symbol::new("BTC")];
+    sub.depth_cb = Some(Box::new(|order_book| {
+        Box::pin(async move {
+            println!("Level 20 Depth - Symbol: {:?}", order_book.symbol);
+            println!("  asks: {}, bids: {}", order_book.asks.len(), order_book.bids.len());
+            assert!(!order_book.asks.is_empty());
+            assert!(!order_book.bids.is_empty());
+        })
+    }));
+
+    
 }
