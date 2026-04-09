@@ -923,6 +923,15 @@ impl AsyncWebsocket {
         subscribe.symbols = symbols;
     }
 
+    pub fn subscribe_account<F, Fut>(&self, f: F)
+    where
+        F: Fn(BalanceWs) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        let mut subscribe = self.subscribe.try_lock().unwrap();
+        subscribe.account_update_cb = Some(Box::new(move |x| Box::pin(f(x))));
+    }
+
     pub fn subscribe_position<F, Fut>(&self, symbols: Vec<Symbol>, f: F)
     where
         F: Fn(Position) -> Fut + Send + Sync + 'static,

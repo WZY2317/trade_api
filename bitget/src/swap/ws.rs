@@ -1935,6 +1935,9 @@ impl BgSwapAsyncWs {
                 if sub.pos_update_cb.is_some() {
                     args.insert(UtaSubscribeArg::position());
                 }
+                if sub.account_update_cb.is_some() {
+                    args.insert(UtaSubscribeArg::account());
+                }
             }
         }
         if args.is_empty() {
@@ -2037,7 +2040,15 @@ impl BgSwapAsyncWs {
         };
         let json = data.get();
         let ts = match arg.topic {
-            UtaTopic::Account => common::time_ms(),
+            UtaTopic::Account => {
+                let rsp = sonic_rs::from_str::<Vec<UtaAccountWs>>(json)?;
+                if let Some(cb) = self.sub.account_update_cb.as_mut() {
+                    for each in rsp {
+                        cb(each.into()).await;
+                    }
+                }
+                common::time_ms()
+            },
             UtaTopic::Position => {
                 let rsp = sonic_rs::from_str::<Vec<UtaPositionWs>>(json)?;
                 if let Some(cb) = self.sub.pos_update_cb.as_mut() {

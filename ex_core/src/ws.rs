@@ -112,6 +112,7 @@ pub type AsyncDepthrCb = Box<dyn Fn(OrderBook) -> Out + Send + Sync>;
 pub type AsyncOrderUpdateCb = Box<dyn Fn(Order) -> Out + Send + Sync>;
 pub type AsyncExecutionUpdateCb = Box<dyn Fn(Execution) -> Out + Send + Sync>;
 pub type AsyncPositionCb = Box<dyn Fn(Position) -> Out + Send + Sync>;
+pub type AsyncAccountCb = Box<dyn Fn(BalanceWs) -> Out + Send + Sync>;
 pub type AsyncMarkPriceCb = Box<dyn Fn(MarkPrice) -> Out + Send + Sync>;
 pub type AsyncFundingRateCb = Box<dyn Fn(FundingWs) -> Out + Send + Sync>;
 pub type AsyncPlanOrderCb = Box<dyn Fn(Box<PlanOrder>) -> Out + Send + Sync>;
@@ -174,6 +175,7 @@ pub struct Subscribe {
     pub trade_lite_update_cb: Option<ExecutionCallback>,
 
     pub pos_update_cb: Option<AsyncPositionCb>,
+    pub account_update_cb: Option<AsyncAccountCb>,
     pub single_trade_update_cb: Option<SingleTradeCallBack>,
     pub plan_order_cb: Option<AsyncPlanOrderCb>,
     pub kline_cb: Option<(String, KlineCallBack)>,
@@ -210,6 +212,8 @@ impl Display for Subscribe {
             write!(f, "execution_update:{}", s)
         } else if self.pos_update_cb.is_some() {
             write!(f, "pos_update:{}", s)
+        } else if self.account_update_cb.is_some() {
+            write!(f, "account_update:{}", s)
         } else {
             write!(f, "{}", s)
         }

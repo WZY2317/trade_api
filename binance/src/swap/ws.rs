@@ -605,6 +605,19 @@ impl<URL: BnRest> BnAsyncWs<URL> {
                         }
                     }
                 }
+
+                if let Some(ref cb) = self.sub.account_update_cb {
+                    for bal in update.data.balance {
+                        if bal.asset != USDT {
+                            continue;
+                        }
+                        let balance = BalanceWs {
+                            total: bal.wallet_balance,
+                            available: None,
+                        };
+                        cb(balance).await;
+                    }
+                }
             }
 
             AccountPayload::OrderTradeUpdate(trade_update) => {
@@ -874,7 +887,7 @@ impl AsyncWs for BnSwapAsyncWs {
                 }
             }
         }
-        if sub.order_update_cb.is_some() || sub.pos_update_cb.is_some() {
+        if sub.order_update_cb.is_some() || sub.pos_update_cb.is_some() || sub.account_update_cb.is_some() {
             if sub_or_unsub && self.listen_key.is_empty() {
                 self.listen_key = self.rest.create_listen_key().await?;
                 self.listen_key_created_at = common::time();
