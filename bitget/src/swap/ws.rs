@@ -1979,7 +1979,6 @@ impl BgSwapAsyncWs {
         for req in subscribes {
             log::debug!("bitget uta ws is about to send subscribe {:?}", req.args);
             w.send(OpCode::Text, &sonic_rs::to_vec(&req)?).await?;
-            println!("sent subscribe: {:?}", req);
             let mut unacked_args = req.args.iter().collect::<HashSet<_>>();
             while !unacked_args.is_empty() {
                 let response = loop {

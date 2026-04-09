@@ -104,6 +104,8 @@ async fn async_ws_state_main_loop(
     let uri = state.ws_uri();
     let (mut r, mut w) = reconnect(&uri, conf.proxy.as_deref()).await;
     let mut disconnected = false;
+    let mut reconnect_count: u64 = 0;
+    let mut last_disconnect_reason = String::from("startup");
     let mut ping_interval =
         tokio::time::interval(Duration::from_secs(state.ping_interval_second()));
     // skip first ping at 0 second
@@ -116,6 +118,14 @@ async fn async_ws_state_main_loop(
 
     loop {
         if disconnected {
+            reconnect_count = reconnect_count.saturating_add(1);
+            warn!(
+                "WS_RECONNECT exchange={:?} count={} reason={} uri={}",
+                state.exchange(),
+                reconnect_count,
+                last_disconnect_reason,
+                uri
+            );
             let mut prev_sub = state.take_prev_subscribe_when_reconnect();
 
             if let Some(cb) = prev_sub.ws_connection_change_cb.take() {
@@ -159,6 +169,7 @@ async fn async_ws_state_main_loop(
                     },
                     WsOperate::Unsubscribe(x) => (x, false),
                     WsOperate::Reconnect => {
+                        last_disconnect_reason = "manual_reconnect_signal".to_string();
                         disconnected = true;
                         continue;
                     },
@@ -171,6 +182,7 @@ async fn async_ws_state_main_loop(
                 };
                 if let Err(err) = state.subscribe(sub, sub_or_unsub, &mut r, &mut w).await {
                     error!("{err}");
+                    last_disconnect_reason = format!("subscribe_failed: {err}");
                     disconnected = true;
                     continue;
                 }
@@ -180,11 +192,13 @@ async fn async_ws_state_main_loop(
                 if state.need_new_ping() {
                     if let Err(err) = state.new_ping(&mut r, &mut w).await {
                         error!("{err}");
+                        last_disconnect_reason = format!("new_ping_failed: {err}");
                         disconnected = true;
                         continue;
                     }
                 } else if let Err(err) = state.ping(&mut w).await {
                         error!("{err}");
+                        last_disconnect_reason = format!("ping_failed: {err}");
                         disconnected = true;
                         continue;
                 }
@@ -194,6 +208,7 @@ async fn async_ws_state_main_loop(
                     Ok(x) => x,
                     Err(err) => {
                         error!("{err}");
+                        last_disconnect_reason = format!("ws_receive_failed: {err}");
                         disconnected = true;
                         continue;
                     }
@@ -204,12 +219,14 @@ async fn async_ws_state_main_loop(
                         // 币安现货: 当客户收到ping消息，必需尽快回复pong消息，同时payload需要和ping消息一致
                         if let Err(err) = w.send(OpCode::Pong, msg).await {
                             error!("{err}");
+                            last_disconnect_reason = format!("send_pong_failed: {err}");
                             disconnected = true;
                             continue;
                         }
                     },
                     OpCode::Close => {
                         log::warn!("ws receive close from server");
+                        last_disconnect_reason = "server_close_frame".to_string();
                         disconnected = true;
                         continue;
                     }
@@ -218,6 +235,7 @@ async fn async_ws_state_main_loop(
                     }
                     code => {
                         error!("unhandle ws code {code:?} reconnect...");
+                        last_disconnect_reason = format!("unexpected_opcode: {code:?}");
                         disconnected = true;
                         continue;
                     }
@@ -234,6 +252,7 @@ async fn async_ws_state_main_loop(
                     },
                     Err(err) => {
                         error!("{err} {}",std::str::from_utf8(msg).unwrap());
+                        last_disconnect_reason = format!("on_msg_failed: {err}");
                         disconnected = true;
                         continue;
                     },
@@ -901,6 +920,17 @@ impl AsyncWebsocket {
         let mut subscribe = self.subscribe.try_lock().unwrap();
         subscribe.execution_update_cb =
             Some(ExecutionCallback::Async(Box::new(move |x| Box::pin(f(x)))));
+        subscribe.symbols = symbols;
+    }
+
+    pub fn subscribe_position<F, Fut>(&self, symbols: Vec<Symbol>, f: F)
+    where
+        F: Fn(Position) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        self.validate_symbols(&symbols);
+        let mut subscribe = self.subscribe.try_lock().unwrap();
+        subscribe.pos_update_cb = Some(Box::new(move |x| Box::pin(f(x))));
         subscribe.symbols = symbols;
     }
 

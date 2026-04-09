@@ -1025,7 +1025,8 @@ pub struct SymbolInfo {
 
 impl SymbolInfo {
     pub fn is_open(&self) -> bool {
-        self.contract_type == "PERPETUAL" && self.status == "TRADING"
+        (self.contract_type == "PERPETUAL" || self.contract_type == "TRADIFI_PERPETUAL")
+            && self.status == "TRADING"
     }
 }
 
