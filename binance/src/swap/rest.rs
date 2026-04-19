@@ -855,7 +855,7 @@ impl AsyncRest for BnSwapAsyncRest {
                 .ok_or_else(|| Error::new("post order params can't be empty"))?
                 .price_match,
         );
-        log::debug!("req = {order_request:?}");
+        log::info!("req = {order_request:?}");
         let rsp: RawValue = self.post(PATH_ORDER, &order_request).await?;
         log::debug!("rsp = {rsp}");
 

@@ -707,10 +707,7 @@ impl NewOrderRequest {
                 None // 如果 category 有值（`Some`），则 `price` 被设置为 `None`
             } else {
                 match order.typ {
-                    base::OrderType::Limit => {
-                        Some(prefix_mul.price2ex(order.price.unwrap_or(Decimal::ZERO)))
-                        // 如果是 Limit 类型，使用 `price2ex` 转换价格
-                    }
+                    base::OrderType::Limit => order.price.map(|price| prefix_mul.price2ex(price)),
                     _ => None, // 其他类型的 `order.typ` 都返回 `None`
                 }
             },
@@ -1621,6 +1618,7 @@ impl From<OrderTradeUpdate> for Order {
             custom_order_id: Some(v.client_order_id),
             reduce_only: v.reduce_only,
             price: Some(prefix_mul.price2base(v.price)),
+            trade_ns: value.trans_time as i64 * 1_000_000,
             amount: v.amount,
             time_in_force: v.time_in_force.into(),
             ..Default::default()

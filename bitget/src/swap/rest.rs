@@ -652,7 +652,7 @@ impl BitgetSwapRest {
             order.order_id = resp.order_id;
             order.custom_order_id = resp.client_oid.or(order.custom_order_id);
             order.posted_ns = common::time_ns();
-            log::info!("post_order {order:?}");
+            log::info!("bitget post order {order:?}");
             return Ok(order);
         }
         let req = OrderReq::from(&order, params, Some(self.product_type));
@@ -661,7 +661,7 @@ impl BitgetSwapRest {
         order.order_id = resp.order_id;
         order.posted_ns = common::time_ns();
 
-        log::info!("post_order {order:?}");
+        log::info!("bitget post order {order:?}");
         Ok(order)
     }
 }
@@ -981,7 +981,7 @@ impl BgSwapAsyncRest {
             order.order_id = resp.order_id;
             order.custom_order_id = resp.client_oid.or(order.custom_order_id);
 
-            // log::info!("post_order {order:?}");
+            log::info!("bitget post order {order:?}");
             return Ok(order);
         }
         let req = OrderReq::from(&order, params, Some(self.product_type));
@@ -992,7 +992,7 @@ impl BgSwapAsyncRest {
         order.posted_ns = common::time_ns();
         order.order_id = resp.order_id;
 
-        log::info!("post_order {order:?}");
+        log::info!("bitget post order {order:?}");
         Ok(order)
     }
 

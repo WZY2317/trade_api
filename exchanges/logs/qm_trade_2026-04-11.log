@@ -1,0 +1,5 @@
+[2026-04-11 13:51:03.577]  [error] [exchanges::base::ws:196] io error Kind(UnexpectedEof)
+[2026-04-11 13:51:05.679]  [info] [exchanges::base::ws:66] wss://ws.bitget.com/v3/ws/public connected
+[2026-04-11 14:42:55.097]  [error] [exchanges::base::ws:196] io error Kind(UnexpectedEof)
+[2026-04-11 14:43:00.675]  [error] [exchanges::base::ws:70] wss://ws.bitget.com/v3/ws/public connect fail: io error Kind(UnexpectedEof) at ex_core/src/ws.rs:477
+[2026-04-11 14:43:03.391]  [info] [exchanges::base::ws:66] wss://ws.bitget.com/v3/ws/public connected

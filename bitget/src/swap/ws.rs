@@ -1150,15 +1150,24 @@ struct UtaPositionWs {
     symbol: BgSymbol,
     #[serde(deserialize_with = "common::serde_aux::de_from_str")]
     leverage: u8,
+    #[serde(default, deserialize_with = "common::serde_aux::de_empty_str_to_default")]
     available: Decimal,
-    liq_price: Decimal,
+    /// UTA 在仓位结束/无强平价等场景可能返回空字符串
+    #[serde(default, deserialize_with = "common::serde_aux::de_empty_str_to_none")]
+    liq_price: Option<Decimal>,
     margin_mode: MgnMode,
+    #[serde(default, deserialize_with = "common::serde_aux::de_empty_str_to_default")]
     unrealised_pnl: Decimal,
+    #[serde(default, deserialize_with = "common::serde_aux::de_empty_str_to_default")]
     mark_price: Decimal,
+    #[serde(default, deserialize_with = "common::serde_aux::de_empty_str_to_default")]
     avg_price: Decimal,
     margin_coin: String,
+    #[serde(default, deserialize_with = "common::serde_aux::de_empty_str_to_default")]
     frozen: Decimal,
+    #[serde(default, deserialize_with = "common::serde_aux::de_empty_str_to_default")]
     margin_size: Decimal,
+    #[serde(default, deserialize_with = "common::serde_aux::de_empty_str_to_default")]
     size: Decimal,
     pos_side: BgPosSide,
     hold_mode: PosMode,
@@ -1182,7 +1191,9 @@ impl From<UtaPositionWs> for Position {
             maint_margin: value.margin_size,
             isolated: matches!(value.margin_mode, MgnMode::Isolated),
             mark_price: prefix_mul.price2base(value.mark_price),
-            liq_price: Some(prefix_mul.price2base(value.liq_price)),
+            liq_price: value
+                .liq_price
+                .map(|p| prefix_mul.price2base(p)),
             adl: 0,
             initial_margin: value.margin_size,
             ..Default::default()
@@ -1315,6 +1326,7 @@ impl UtaOrderWs {
                 .find_map(|v| v.fee_coin.clone())
                 .unwrap_or_default(),
             posted_ns: self.created_time as i64 * 1_000_000,
+            trade_ns: self.created_time as i64 * 1_000_000,
             tick_ns: self.updated_time as i64 * 1_000_000,
             ..Default::default()
         }

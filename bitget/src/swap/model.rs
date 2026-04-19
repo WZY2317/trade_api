@@ -1763,6 +1763,8 @@ pub struct UtaPlaceOrderReq {
     pub qty: Decimal,
     pub price: Option<Decimal>,
     pub reduce_only: String,
+    /// 单向持仓时不要传 posSide（文档：不要填，否则会报错）。`None` 必须省略字段，不能序列化为 null。
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pos_side: Option<BgPosSide>,
     pub margin_mode: &'static str,
     pub client_oid: Option<String>,
@@ -1785,7 +1787,11 @@ impl UtaPlaceOrderReq {
             time_in_force: order.time_in_force.into(),
             qty: prefix_mul.qty2ex(order.amount),
             price: order.price.map(|price| prefix_mul.price2ex(price)),
-            reduce_only: if order.reduce_only { YES } else { "NO" }.to_string(),
+            reduce_only: if order.reduce_only {
+                YES.to_string()
+            } else {
+                "no".to_string()
+            },
             // UTA futures require posSide only in hedge-mode. In one-way mode
             // open/close intent is expressed via side + reduceOnly.
             pos_side: is_dual_side.then_some(order.position_side.into()),
