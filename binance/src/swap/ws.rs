@@ -622,10 +622,17 @@ impl<URL: BnRest> BnAsyncWs<URL> {
 
             AccountPayload::OrderTradeUpdate(trade_update) => {
                 if let Some(ref mut cb) = self.sub.order_update_cb {
-                    let order = trade_update.into();
+                    let order = trade_update.clone().into();
                     match cb {
                         OrderCallback::Sync(cb) => cb(order),
                         OrderCallback::Async(cb) => cb(order).await,
+                    }
+                }
+                if let Some(ref mut cb) = self.sub.execution_update_cb {
+                    let execution = trade_update.into();
+                    match cb {
+                        ExecutionCallback::Sync(cb) => cb(execution),
+                        ExecutionCallback::Async(cb) => cb(execution).await,
                     }
                 }
             }
