@@ -1591,8 +1591,8 @@ impl From<OrderTradeUpdate> for base::Execution {
             filled_amount: prefix_mul.qty2base(value.data.filled_amount),
             average_price: prefix_mul.price2base(value.data.average_price),
             custom_order_id: value.data.client_order_id,
+            side: Some(value.data.side.into()),
             fee: None,
-            // side: value.data.side.into(),
         }
     }
 }
@@ -1618,7 +1618,8 @@ impl From<OrderTradeUpdate> for Order {
             custom_order_id: Some(v.client_order_id),
             reduce_only: v.reduce_only,
             price: Some(prefix_mul.price2base(v.price)),
-            trade_ns: value.trans_time as i64 * 1_000_000,
+            trade_ns: value.trans_time as i64 * 1_000_000,//撮合时间
+            tick_ns:value.event_time as i64 * 1_000_000,//事件时间
             amount: v.amount,
             time_in_force: v.time_in_force.into(),
             ..Default::default()
@@ -1670,6 +1671,7 @@ impl From<TradeLite> for base::Execution {
             custom_order_id: v.client_order_id,
             filled_amount: last_amount.min(amount),
             average_price: prefix_mul.price2base(v.last_price),
+            side: Some(v.side.into()),
             fee: None,
         }
     }

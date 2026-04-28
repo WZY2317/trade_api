@@ -1351,6 +1351,7 @@ impl UtaOrderWs {
             custom_order_id: self.client_oid.clone(),
             filled_amount,
             average_price: prefix_mul.price2base(self.avg_price),
+            side: Some(uta_trade_side_to_side(self.trade_side.clone(), self.hold_side)),
             fee: self
                 .fee_detail
                 .iter()

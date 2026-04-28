@@ -2,6 +2,7 @@ use binance::{BnSwapAsyncWs, DepthLevel};
 use ex_core::{AsyncWs, ExConfig, Subscribe, Symbol};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use ws_tool::frame::OpCode;
 
 async fn run_ws_once(ws: &mut BnSwapAsyncWs, sub: Subscribe, msg_limit: usize) {
     let uri = ws.ws_uri();
@@ -40,11 +41,15 @@ async fn run_ws_once(ws: &mut BnSwapAsyncWs, sub: Subscribe, msg_limit: usize) {
             if data == b"pong" {
                 continue;
             }
-            if ws.on_msg(data).await.ok().flatten().is_some() {
-                got += 1;
-                if got >= msg_limit {
-                    return;
+            match ws.on_msg(data).await {
+                Err(e) => eprintln!("on_msg error: {e}"),
+                Ok(t) if t.is_some() => {
+                    got += 1;
+                    if got >= msg_limit {
+                        return;
+                    }
                 }
+                Ok(_) => {}
             }
         }
 
@@ -202,5 +207,45 @@ async fn test_depth_level20() {
         })
     }));
 
-    
+    run_ws_once(&mut ws, sub, 3).await;
+}
+
+#[tokio::test]
+#[ignore = "hits live Binance futures websocket"]
+async fn test_bookticker() {
+    let uri: ws_tool::http::Uri = "wss://fstream.binance.com/public/stream".parse().unwrap();
+    let sub_req = r#"{"method":"SUBSCRIBE","params":["btcusdt@bookTicker"],"id":1}"#;
+
+    for _ in 0..8 {
+        let (mut r, mut w) = match ex_core::ws_connect_async(&uri, None).await {
+            Ok(x) => x,
+            Err(_) => continue,
+        };
+
+        if w.send(OpCode::Text, sub_req.as_bytes()).await.is_err() {
+            continue;
+        }
+
+        for _ in 0..60 {
+            let (h, data) = match r.receive().await {
+                Ok(x) => x,
+                Err(_) => break,
+            };
+            match h.code {
+                OpCode::Ping => {
+                    let _ = w.send(OpCode::Pong, data).await;
+                }
+                OpCode::Text => {
+                    let text = std::str::from_utf8(data).unwrap_or_default();
+                    if text.contains("bookTicker") {
+                        println!("bookticker msg: {text}");
+                        return;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    panic!("no bookticker message received from /public/stream");
 }

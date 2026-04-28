@@ -15,7 +15,6 @@ type Res<T> = std::result::Result<T, Error>;
 pub type BinanceSwapWs = BinanceWs<BnSwap>;
 
 pub struct BinanceWs<URL: BnRest> {
-    url: ws_tool::http::Uri,
     restful: BinanceRest<URL>,
     callbacks: base::Callbacks,
     market_stream_names: FxHashSet<String>,
@@ -73,7 +72,7 @@ impl<URL: BnRest> base::ws::ExchangeWsBase for BinanceWs<URL> {
             .collect();
         for symbol in symbols {
             self.market_stream_names
-                .insert(format!("{}trade", symbol.to_string().to_ascii_lowercase()));
+                .insert(format!("{}@trade", symbol.to_string().to_ascii_lowercase()));
         }
         self.callbacks.on_single_trade = Some(callback);
     }
@@ -179,8 +178,20 @@ impl<URL: BnRest> BinanceWs<URL> {
         Ok(self.get_listen_key())
     }
 
-    fn connect(&self) -> Res<WsStream> {
-        base::ws_connect(&self.url)
+    fn connect(&mut self) -> Res<WsStream> {
+        let ws_kind = if self.use_listen_key_or_not() {
+            BnWsKind::Private
+        } else if self
+            .market_stream_names
+            .iter()
+            .all(|name| is_public_stream_name(name))
+        {
+            BnWsKind::Public
+        } else {
+            BnWsKind::Market
+        };
+        let url = bn_ws_url(self.restful.config.is_testnet, URL::is_spot(), ws_kind);
+        base::ws_connect(&url)
     }
 
     fn subscribe(&mut self, ws: &mut WsStream) -> Res<()> {
@@ -309,7 +320,6 @@ impl<URL: BnRest> BinanceWs<URL> {
                 listen_key: "".to_string(),
                 listen_key_enabled: false,
             },
-            url: bn_ws_url(config.is_testnet, URL::is_spot()),
         }
     }
 
@@ -451,6 +461,7 @@ pub struct BnAsyncWs<URL: BnRest> {
     pub rest: BnAsyncRest<URL>,
     pub local_order_books: FxHashMap<String, LocalOrderBook>,
     pub depth_level: DepthLevel,
+    ws_kind: BnWsKind,
 }
 
 impl<URL: BnRest> BnAsyncWs<URL> {
@@ -462,10 +473,38 @@ impl<URL: BnRest> BnAsyncWs<URL> {
             rest: BnAsyncRest::new(conf),
             local_order_books: FxHashMap::default(),
             depth_level: DepthLevel::Full,
+            ws_kind: BnWsKind::Public,
         }
     }
     pub(crate) fn ws_url(&self) -> ws_tool::http::Uri {
-        bn_ws_url(self.rest.is_testnet, URL::is_spot())
+        let ws_kind = if URL::is_spot() {
+            BnWsKind::Market
+        } else {
+            self.ws_kind
+        };
+        bn_ws_url(self.rest.is_testnet, URL::is_spot(), ws_kind)
+    }
+
+    fn ws_kind_for_sub(sub: &Subscribe) -> BnWsKind {
+        let has_private = sub.order_update_cb.is_some()
+            || sub.execution_update_cb.is_some()
+            || sub.trade_lite_update_cb.is_some()
+            || sub.pos_update_cb.is_some()
+            || sub.account_update_cb.is_some();
+        if has_private {
+            return BnWsKind::Private;
+        }
+
+        let has_market = sub.mark_price_cb.is_some()
+            || sub.funding_rate_cb.is_some()
+            || sub.single_trade_update_cb.is_some()
+            || sub.force_order_cb.is_some()
+            || sub.kline_cb.is_some();
+        if has_market {
+            return BnWsKind::Market;
+        }
+
+        BnWsKind::Public
     }
     pub(crate) async fn on_ping(&mut self, w: &mut WsWrite) -> Result<(), Error> {
         // binance ws not required client send Ping, if we send Ping and would get Text timestamp response and StreamData parse fail
@@ -595,7 +634,6 @@ impl<URL: BnRest> BnAsyncWs<URL> {
             return Ok(None);
         }
         let payload = sonic_rs::from_str::<AccountPayload>(data)?;
-
         match payload {
             AccountPayload::AccountUpdate(update) => {
                 if let Some(ref cb) = self.sub.pos_update_cb {
@@ -788,14 +826,32 @@ impl<URL: BnRest> BnAsyncWs<URL> {
 }
 
 #[inline]
-pub(crate) fn bn_ws_url(is_testnet: bool, is_spot: bool) -> ws_tool::http::Uri {
-    let url = match (is_testnet, is_spot) {
-        (false, false) => "wss://fstream.binance.com/stream",
-        (false, true) => "wss://stream.binance.com:9443/stream",
-        (true, false) => "wss://fstream.binancefuture.com/stream",
-        (true, true) => "wss://testnet.binance.vision/stream",
+pub(crate) fn bn_ws_url(is_testnet: bool, is_spot: bool, ws_kind: BnWsKind) -> ws_tool::http::Uri {
+    let url = match (is_testnet, is_spot, ws_kind) {
+        (false, false, BnWsKind::Public) => "wss://fstream.binance.com/public/stream",
+        (false, false, BnWsKind::Market) => "wss://fstream.binance.com/market/stream",
+        (false, false, BnWsKind::Private) => "wss://fstream.binance.com/private/stream",
+        // Spot has no public/market/private split in current docs; keep legacy stream endpoint.
+        (false, true, _) => "wss://stream.binance.com:9443/stream",
+        (true, false, BnWsKind::Public) => "wss://fstream.binancefuture.com/public/stream",
+        (true, false, BnWsKind::Market) => "wss://fstream.binancefuture.com/market/stream",
+        (true, false, BnWsKind::Private) => "wss://fstream.binancefuture.com/private/stream",
+        (true, true, _) => "wss://testnet.binance.vision/stream",
     };
     url.parse().unwrap()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BnWsKind {
+    Public,
+    Market,
+    Private,
+}
+
+#[inline]
+fn is_public_stream_name(stream: &str) -> bool {
+    let (_, channel) = parse_stream_name(stream);
+    channel == BOOK_TICKER || channel == DEPTH || channel.starts_with("depth")
 }
 
 pub type BnSwapAsyncWs = BnAsyncWs<BnSwap>;
@@ -854,6 +910,14 @@ impl AsyncWs for BnSwapAsyncWs {
         r: &mut WsRead,
         w: &mut WsWrite,
     ) -> Result<(), Error> {
+        let desired_kind = Self::ws_kind_for_sub(&sub);
+        if self.ws_kind != desired_kind {
+            self.ws_kind = desired_kind;
+            // Save latest request so reconnect path can replay it on the correct endpoint.
+            self.sub = sub;
+            return Err(Error::new("binance ws endpoint changed, reconnect required"));
+        }
+
         if let Some(level) = sub.depth_level {
             self.depth_level = match level {
                 ex_core::SubscribeDepthLevel::Full => DepthLevel::Full,

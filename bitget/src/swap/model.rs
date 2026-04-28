@@ -2240,6 +2240,7 @@ impl OrderDetailWs {
             custom_order_id: self.client_oid.clone(),
             filled_amount: self.acc_base_volume,
             average_price: self.price_avg.unwrap_or_default(),
+            side: Some(self.trade_side.clone().side(self.pos_side)),
             fee: None,
         }
     }

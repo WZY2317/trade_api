@@ -1409,6 +1409,7 @@ impl From<OrdersRspWs> for Execution {
                 .map(|id| id.to_string())
                 .unwrap_or_default(),
             average_price: order.trade_avg_price,
+            side: None,
             fee: None,
         }
     }

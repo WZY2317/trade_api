@@ -1314,6 +1314,7 @@ impl OkxOrder {
             custom_order_id: self.cl_ord_id.unwrap_or_default(),
             filled_amount: self.acc_fill_sz * mul,
             average_price: self.avg_px,
+            side: None,
             fee: None,
         }
     }

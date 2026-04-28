@@ -101,7 +101,11 @@ async fn async_ws_state_main_loop(
     conf: &ExConfig,
     operations: &mut Receiver<WsOperate>,
 ) {
-    let uri = state.ws_uri();
+    let is_expected_endpoint_switch = |msg: &str| {
+        msg.contains("binance ws endpoint changed, reconnect required")
+    };
+
+    let mut uri = state.ws_uri();
     let (mut r, mut w) = reconnect(&uri, conf.proxy.as_deref()).await;
     let mut disconnected = false;
     let mut reconnect_count: u64 = 0;
@@ -135,10 +139,15 @@ async fn async_ws_state_main_loop(
                 cb(WebsocketEvent::Disconnected(state.exchange()));
             }
 
+            uri = state.ws_uri();
             (r, w) = reconnect(&uri, conf.proxy.as_deref()).await;
 
             if let Err(err) = state.subscribe(prev_sub, true, &mut r, &mut w).await {
-                error!("{err}");
+                if is_expected_endpoint_switch(&err.to_string()) {
+                    warn!("{err}");
+                } else {
+                    error!("{err}");
+                }
                 continue;
             }
 
@@ -181,8 +190,13 @@ async fn async_ws_state_main_loop(
                     }
                 };
                 if let Err(err) = state.subscribe(sub, sub_or_unsub, &mut r, &mut w).await {
-                    error!("{err}");
-                    last_disconnect_reason = format!("subscribe_failed: {err}");
+                    if is_expected_endpoint_switch(&err.to_string()) {
+                        log::info!("{err}");
+                        last_disconnect_reason = "subscribe_endpoint_switch".to_string();
+                    } else {
+                        error!("{err}");
+                        last_disconnect_reason = format!("subscribe_failed: {err}");
+                    }
                     disconnected = true;
                     continue;
                 }
@@ -326,7 +340,8 @@ pub async fn bitget_ws_dispatch(
                 let has_private = sub.order_update_cb.is_some()
                     || sub.execution_update_cb.is_some()
                     || sub.trade_lite_update_cb.is_some()
-                    || sub.pos_update_cb.is_some();
+                    || sub.pos_update_cb.is_some()
+                    || sub.account_update_cb.is_some();
 
                 if has_public {
                     let public_sub = Subscribe {
@@ -350,6 +365,7 @@ pub async fn bitget_ws_dispatch(
                         execution_update_cb: std::mem::take(&mut sub.execution_update_cb),
                         trade_lite_update_cb: std::mem::take(&mut sub.trade_lite_update_cb),
                         pos_update_cb: std::mem::take(&mut sub.pos_update_cb),
+                        account_update_cb: std::mem::take(&mut sub.account_update_cb),
                         symbols: sub.symbols.clone(),
                         is_all_symbol: sub.is_all_symbol,
                         ..Default::default()
@@ -374,7 +390,8 @@ pub async fn bitget_ws_dispatch(
                 let has_private = sub.order_update_cb.is_some()
                     || sub.execution_update_cb.is_some()
                     || sub.trade_lite_update_cb.is_some()
-                    || sub.pos_update_cb.is_some();
+                    || sub.pos_update_cb.is_some()
+                    || sub.account_update_cb.is_some();
 
                 if has_public {
                     let public_sub = Subscribe {
@@ -397,6 +414,7 @@ pub async fn bitget_ws_dispatch(
                         execution_update_cb: std::mem::take(&mut sub.execution_update_cb),
                         trade_lite_update_cb: std::mem::take(&mut sub.trade_lite_update_cb),
                         pos_update_cb: std::mem::take(&mut sub.pos_update_cb),
+                        account_update_cb: std::mem::take(&mut sub.account_update_cb),
                         symbols: sub.symbols.clone(),
                         is_all_symbol: sub.is_all_symbol,
                         ..Default::default()

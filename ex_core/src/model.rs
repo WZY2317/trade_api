@@ -1158,8 +1158,9 @@ pub struct Execution {
     /// 累计成交数量
     pub filled_amount: Decimal,
     pub average_price: Decimal,
-    // 单向持仓的时候，交易所推送的 Order 无法分辨是空仓还是多仓，而且很多交易所的 Order 不包含 reduce_only 字段
-    // pub side: Side,
+    /// 成交方向(买/卖)，部分交易所可能不提供
+    #[serde(default)]
+    pub side: Option<Side>,
     pub fee: Option<Fee>,
 }
 
@@ -1182,10 +1183,11 @@ impl fmt::Debug for Execution {
             last_price,
             last_amount,
             execution_type,
+            side,
             ..
         } = self;
         fmt::Display::fmt(&format!("订单 {execution_type:?} 推送 {symbol} {exchange} ID {order_id} Custom ID {custom_order_id} 成交价格 {last_price} \
-                                   成交数量 {last_amount} 平均成交价格 {average_price} 累计成交数量 {filled_amount}"), f)
+                                   成交数量 {last_amount} 平均成交价格 {average_price} 累计成交数量 {filled_amount} 成交方向 {side:?}"), f)
     }
 }
 
