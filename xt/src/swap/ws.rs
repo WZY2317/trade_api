@@ -308,6 +308,14 @@ impl XtSwapAsyncWs {
                 }
             }
         }
+        if sub.book_ticker_cb.is_some() {
+            // XT futures WS doesn't provide a dedicated bookTicker channel; derive from limited depth.
+            // Use 5-level depth and take best bid/ask.
+            for s in &sub.symbols {
+                let sym = to_xt_symbol(s);
+                out.push(format!("depth@{sym},5,1000ms"));
+            }
+        }
         out
     }
 
@@ -431,7 +439,6 @@ impl AsyncWs for XtSwapAsyncWs {
         if msg.is_empty() || (msg[0] != b'{' && msg[0] != b'[') {
             return Ok(None);
         }
-
         if self.ws_kind == XtWsKind::User {
             // subscription ack: {"id":"...","code":0,"msg":"success"}
             if let Ok(v) = sonic_rs::from_slice::<serde_json::Value>(msg) {
@@ -524,8 +531,15 @@ impl AsyncWs for XtSwapAsyncWs {
                     return Ok(Some(common::time()));
                 }
                 if let Some(ob) = book.update(up)? {
+                    let bt = self.sub.book_ticker_cb.as_ref().map(|_| base::BookTicker::from(&ob));
                     if let Some(cb) = &self.sub.depth_cb {
                         cb(ob).await;
+                    }
+                    if let (Some(bt), Some(ref mut cb)) = (bt, self.sub.book_ticker_cb.as_mut()) {
+                        match cb {
+                            crate::base::ws::BooktickerCallback::Sync(f) => f(bt),
+                            crate::base::ws::BooktickerCallback::Async(f) => f(bt).await,
+                        }
                     }
                 } else {
                     // out-of-sequence buffered, reinit immediately
@@ -547,8 +561,15 @@ impl AsyncWs for XtSwapAsyncWs {
                 let d = env.data;
                 let symbol = symbol_from_xt(&d.s);
                 let ob = parse_levels_book(self.exchange(), symbol, d.t, d.a, d.b);
+                let bt = self.sub.book_ticker_cb.as_ref().map(|_| base::BookTicker::from(&ob));
                 if let Some(cb) = &self.sub.depth_cb {
                     cb(ob).await;
+                }
+                if let (Some(bt), Some(ref mut cb)) = (bt, self.sub.book_ticker_cb.as_mut()) {
+                    match cb {
+                        crate::base::ws::BooktickerCallback::Sync(f) => f(bt),
+                        crate::base::ws::BooktickerCallback::Async(f) => f(bt).await,
+                    }
                 }
                 return Ok(Some(common::time()));
             }
@@ -719,7 +740,10 @@ struct XtUserBalanceData {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ex_core::{ExConfig, Symbol};
     use rust_decimal_macros::dec;
+    use std::time::Duration;
+    use tokio::sync::mpsc;
 
     #[test]
     fn test_local_book_snapshot_and_updates_sequence() {
@@ -883,6 +907,52 @@ mod tests {
         let env: XtWsEnvelope<XtUserBalanceData> = sonic_rs::from_slice(json).unwrap();
         let frozen = env.data.open_order_margin_frozen + env.data.isolated_margin + env.data.crossed_margin;
         assert_eq!(frozen, dec!(18));
+    }
+
+    #[tokio::test]
+    async fn test_public_depth_to_bookticker_mapping() {
+        let mut ws = XtSwapAsyncWs::new(ExConfig::default());
+        ws.ws_kind = XtWsKind::Market;
+
+        let (tx, mut rx) = mpsc::unbounded_channel::<base::BookTicker>();
+        ws.sub = Subscribe {
+            symbols: vec![Symbol::new("BTC")],
+            book_ticker_cb: Some(crate::base::ws::BooktickerCallback::Async(Box::new(
+                move |bt| {
+                    let tx = tx.clone();
+                    Box::pin(async move {
+                        let _ = tx.send(bt);
+                    })
+                },
+            ))),
+            ..Default::default()
+        };
+
+        let msg = br#"{
+          "topic":"depth",
+          "event":"depth@btc_usdt,5,1000ms",
+          "data":{
+            "id":"1",
+            "s":"btc_usdt",
+            "t":1730000000000,
+            "u":10,
+            "a":[["101","1"],["102","2"]],
+            "b":[["100","3"],["99","4"]]
+          }
+        }"#;
+
+        let _ = ws.on_msg(msg).await.unwrap();
+        let bt = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(bt.exchange, base::Exchange::XtSwap);
+        assert_eq!(bt.symbol, Symbol::new("BTC"));
+        assert_eq!(bt.ask_price, dec!(101));
+        assert_eq!(bt.ask_qty, dec!(1));
+        assert_eq!(bt.bid_price, dec!(100));
+        assert_eq!(bt.bid_qty, dec!(3));
     }
 }
 

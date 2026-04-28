@@ -22,5 +22,8 @@ fn main() {
     ] {
         enum_dispatch_codegen(trait_name, trait_ast, enum_name, enum_ast, &out_dir);
     }
-    println!("cargo:rerun-if-changed=../ex_core");
+    println!("cargo:rerun-if-changed=../ex_core/src/ws.rs");
+    println!("cargo:rerun-if-changed=../ex_core/src/rest.rs");
+    println!("cargo:rerun-if-changed=src/base/ws.rs");
+    println!("cargo:rerun-if-changed=src/base/rest.rs");
 }

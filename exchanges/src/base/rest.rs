@@ -22,6 +22,7 @@ impl OrderBase for Dummy {}
 pub enum Rest {
     Dummy(Dummy),
     BinanceSwap(BinanceSwapRest),
+    XtSwap(XtSwapRest),
     GateSwap(GateSwapRest),
     Okx(OkxRest),
     DydxSwap(DydxSwapRest),
@@ -54,6 +55,7 @@ impl Rest {
     pub fn new(ex: Exchange, config: ExConfig) -> Rest {
         match ex {
             Exchange::BinanceSwap => Rest::BinanceSwap(BinanceSwapRest::new(config)),
+            Exchange::XtSwap => Rest::XtSwap(XtSwapRest::new(config)),
             Exchange::GateSwap | Exchange::GateSpot => {
                 Rest::GateSwap(GateSwapRest::new(ex, config))
             }
@@ -89,6 +91,7 @@ pub enum AsyncRestImpl {
     CoinexSpot(CeSpotAsyncRest),
     BinanceSwap(BnSwapAsyncRest),
     BinanceSpot(BnSpotAsyncRest),
+    XtSwap(XtSwapAsyncRest),
     GateSwap(GateSwapAsyncRest),
     Okx(OkxAsyncRest),
     HuobiSwap(HuobiSwapAsyncRest),
@@ -107,6 +110,7 @@ impl AsyncRestImpl {
             Exchange::CoinexSpot => AsyncRestImpl::CoinexSpot(CeSpotAsyncRest::new(conf)),
             Exchange::BinanceSwap => AsyncRestImpl::BinanceSwap(BnSwapAsyncRest::new(conf)),
             Exchange::BinanceSpot => AsyncRestImpl::BinanceSpot(BnSpotAsyncRest::new(conf)),
+            Exchange::XtSwap => AsyncRestImpl::XtSwap(XtSwapAsyncRest::new(conf)),
             Exchange::GateSwap => AsyncRestImpl::GateSwap(GateSwapAsyncRest::new(conf)),
             Exchange::GateSpot => AsyncRestImpl::GateSwap(GateSwapAsyncRest::new_spot(conf)),
             Exchange::OkxSwap | Exchange::OkxSpot => {

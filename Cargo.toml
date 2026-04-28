@@ -8,6 +8,7 @@ members = [
     "gate_swap",
     "coinex_swap",
     "binance",
+    "xt",
     "okx",
     "huobi",
     "coinw",

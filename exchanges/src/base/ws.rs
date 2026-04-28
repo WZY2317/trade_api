@@ -92,8 +92,133 @@ async fn ws_main_loop_inner(ex: Exchange, conf: ExConfig, mut operations: Receiv
         }
         return;
     }
+    if ex == Exchange::XtSwap {
+        if let Err(e) = xt_ws_dispatch(conf, operations).await {
+            error!("start {ex} error:{e}");
+        }
+        return;
+    }
     let mut state = new_ws_state(ex, conf.clone());
     async_ws_state_main_loop(&mut state, &conf, &mut operations).await;
+}
+
+pub async fn xt_ws_dispatch(conf: ExConfig, mut operations: Receiver<WsOperate>) -> Result<(), Error> {
+    let (market_tx, mut market_rx) = tokio::sync::mpsc::channel::<WsOperate>(10);
+    let (user_tx, mut user_rx) = tokio::sync::mpsc::channel::<WsOperate>(10);
+    let conf = Arc::new(conf);
+
+    let market_tx_clone = market_tx.clone();
+    tokio::spawn({
+        let conf_clone = conf.clone();
+        async move {
+            loop {
+                if let Some(WsOperate::Subscribe(sub)) = market_rx.recv().await {
+                    market_tx_clone.send(WsOperate::Subscribe(sub)).await.unwrap();
+                    let mut state = AsyncWsImpl::XtSwap(XtSwapAsyncWs::new_with_kind(
+                        conf_clone.as_ref().clone(),
+                        xt::XtWsKind::Market,
+                    ));
+                    async_ws_state_main_loop(&mut state, &conf_clone, &mut market_rx).await;
+                    break;
+                }
+            }
+        }
+    });
+
+    let user_tx_clone = user_tx.clone();
+    tokio::spawn({
+        let conf_clone = conf.clone();
+        async move {
+            loop {
+                if let Some(WsOperate::Subscribe(sub)) = user_rx.recv().await {
+                    user_tx_clone.send(WsOperate::Subscribe(sub)).await.unwrap();
+                    let mut state = AsyncWsImpl::XtSwap(XtSwapAsyncWs::new_with_kind(
+                        conf_clone.as_ref().clone(),
+                        xt::XtWsKind::User,
+                    ));
+                    async_ws_state_main_loop(&mut state, &conf_clone, &mut user_rx).await;
+                    break;
+                }
+            }
+        }
+    });
+
+    while let Some(op) = operations.recv().await {
+        match op {
+            WsOperate::Subscribe(mut sub) => {
+                let has_public = sub.book_ticker_cb.is_some()
+                    || sub.depth_cb.is_some()
+                    || sub.mark_price_cb.is_some()
+                    || sub.funding_rate_cb.is_some()
+                    || sub.single_trade_update_cb.is_some();
+                let has_private = sub.order_update_cb.is_some()
+                    || sub.execution_update_cb.is_some()
+                    || sub.trade_lite_update_cb.is_some()
+                    || sub.pos_update_cb.is_some()
+                    || sub.account_update_cb.is_some();
+
+                if has_public {
+                    let market_sub = Subscribe {
+                        book_ticker_cb: std::mem::take(&mut sub.book_ticker_cb),
+                        depth_cb: std::mem::take(&mut sub.depth_cb),
+                        funding_rate_cb: std::mem::take(&mut sub.funding_rate_cb),
+                        mark_price_cb: std::mem::take(&mut sub.mark_price_cb),
+                        single_trade_update_cb: std::mem::take(&mut sub.single_trade_update_cb),
+                        depth_level: sub.depth_level,
+                        symbols: sub.symbols.clone(),
+                        is_all_symbol: sub.is_all_symbol,
+                        ..Default::default()
+                    };
+                    market_tx.send(WsOperate::Subscribe(market_sub)).await?;
+                }
+
+                if has_private || (!has_public && sub.ws_connection_change_cb.is_some()) {
+                    let user_sub = Subscribe {
+                        ws_connection_change_cb: sub.ws_connection_change_cb.take(),
+                        order_update_cb: std::mem::take(&mut sub.order_update_cb),
+                        execution_update_cb: std::mem::take(&mut sub.execution_update_cb),
+                        trade_lite_update_cb: std::mem::take(&mut sub.trade_lite_update_cb),
+                        pos_update_cb: std::mem::take(&mut sub.pos_update_cb),
+                        account_update_cb: std::mem::take(&mut sub.account_update_cb),
+                        symbols: sub.symbols.clone(),
+                        is_all_symbol: sub.is_all_symbol,
+                        ..Default::default()
+                    };
+                    user_tx.send(WsOperate::Subscribe(user_sub)).await?;
+                } else if sub.ws_connection_change_cb.is_some() {
+                    let market_sub = Subscribe {
+                        ws_connection_change_cb: sub.ws_connection_change_cb.take(),
+                        symbols: sub.symbols.clone(),
+                        is_all_symbol: sub.is_all_symbol,
+                        ..Default::default()
+                    };
+                    market_tx.send(WsOperate::Subscribe(market_sub)).await?;
+                }
+            }
+            WsOperate::Unsubscribe(_) => {
+                // TODO: implement unsubscribe routing if needed
+            }
+            WsOperate::Reconnect => {
+                market_tx.send(WsOperate::Reconnect).await?;
+                user_tx.send(WsOperate::Reconnect).await?;
+            }
+            WsOperate::GetLastMsgTime(s) => {
+                let (tx1, rx1) = oneshot::channel();
+                let (tx2, rx2) = oneshot::channel();
+                let _ = market_tx.send(WsOperate::GetLastMsgTime(tx1)).await;
+                let _ = user_tx.send(WsOperate::GetLastMsgTime(tx2)).await;
+                let mut max_time = 0;
+                if let Ok(time) = rx1.await {
+                    max_time = max_time.max(time);
+                }
+                if let Ok(time) = rx2.await {
+                    max_time = max_time.max(time);
+                }
+                s.send(max_time).unwrap();
+            }
+        }
+    }
+    Ok(())
 }
 
 async fn async_ws_state_main_loop(
@@ -450,6 +575,7 @@ fn new_ws_state(ex: Exchange, conf: ExConfig) -> AsyncWsImpl {
     match ex {
         Exchange::BinanceSwap => AsyncWsImpl::BnSwap(BnSwapAsyncWs::new(conf)),
         Exchange::BinanceSpot => AsyncWsImpl::BnSpot(BnSpotAsyncWs::new(conf)),
+        Exchange::XtSwap => AsyncWsImpl::XtSwap(XtSwapAsyncWs::new(conf)),
         Exchange::GateSwap => AsyncWsImpl::Gate(GateAsyncWs::new(conf)),
         Exchange::CoinexSwap => AsyncWsImpl::Ce(CeAsyncWs::new(conf)),
         Exchange::OkxSwap | Exchange::OkxSpot => AsyncWsImpl::Okx(OkxAsyncWs::new(ex, conf)),
@@ -463,6 +589,7 @@ fn new_ws_state(ex: Exchange, conf: ExConfig) -> AsyncWsImpl {
 pub(crate) enum AsyncWsImpl {
     BnSwap(BnSwapAsyncWs),
     BnSpot(BnSpotAsyncWs),
+    XtSwap(XtSwapAsyncWs),
     Gate(GateAsyncWs),
     Ce(CeAsyncWs),
     Okx(OkxAsyncWs),

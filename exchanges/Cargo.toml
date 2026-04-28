@@ -6,6 +6,7 @@ version = "0.1.0"
 [dependencies]
 aevo = { path = "../aevo" }
 binance = { path = "../binance" }
+xt = { path = "../xt" }
 bitget = { path = "../bitget" }
 bitmex = { path = "../bitmex" }
 coinex_swap = { path = "../coinex_swap" }

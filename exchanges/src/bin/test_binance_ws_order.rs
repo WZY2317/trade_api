@@ -9,8 +9,8 @@ async fn main() {
 
     let exchange = Exchange::BinanceSwap;
     let config = ExConfig{
-        key: "eZQmJRFhnvh16eyKQHJ1R1QcLDFB9thNW1ElmhIQgA972QiH2u9H2GB9tbpZXXQL".to_string(),
-        secret: "DdUmQZQ4sAyEzlh2kOAAQOizrOjeCbuToLOQkP1o0GM4EL1SyinalS3djIzpfCeH".to_string(),
+        key: "".to_string(),
+        secret: "".to_string(),
         ..Default::default()
     };
     let symbols =vec![
