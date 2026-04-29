@@ -544,7 +544,6 @@ impl ExchangeWsBase for HuobiSwapWs {
                 self.account_subs.clone(),
                 cbs,
             );
-            status[2] = Some(false);
             let tx = status_tx.clone();
             let _ = tx.send(HuobiWsEventNotify {
                 ws_type: HuobiWsType::Order,

@@ -154,13 +154,13 @@ impl WsPushOrderContext {
     // }
 
     fn init_ws_order(&mut self, ws_order: AevoWsOrder) {
-        self.last_callback_order = Box::new(Order {
+        *self.last_callback_order = Order {
             filled_amount: Decimal::ZERO,
             avg_price: Decimal::ZERO,
             state: OrderState::New,
             fee_ccy: "USDT".to_string(),
             ..ws_order.clone().into()
-        });
+        };
         self.ws_order = Some(ws_order);
     }
 

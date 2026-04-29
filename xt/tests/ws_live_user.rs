@@ -1,3 +1,5 @@
+#![allow(clippy::field_reassign_with_default)]
+
 use ex_core::ws::{ws_connect_async, AsyncWs, Subscribe, WsRead, WsWrite};
 use ex_core::ExConfig;
 use std::time::Duration;
@@ -29,7 +31,8 @@ async fn test_xt_user_ws_subscribe_ack_live() {
 
     let mut state = XtSwapAsyncWs::new_with_kind(conf.clone(), XtWsKind::User);
     let uri = state.ws_uri();
-    let (mut r, mut w): (WsRead, WsWrite) = ws_connect_async(&uri, conf.proxy.as_deref()).await.unwrap();
+    let (mut r, mut w): (WsRead, WsWrite) =
+        ws_connect_async(&uri, conf.proxy.as_deref()).await.unwrap();
 
     let (tx, mut rx) = mpsc::unbounded_channel::<()>();
     let tx_order = tx.clone();
@@ -73,4 +76,3 @@ async fn test_xt_user_ws_subscribe_ack_live() {
     // If any callback fires, it will send () to rx; not required, but confirms pipeline.
     let _ = tokio::time::timeout(Duration::from_secs(1), rx.recv()).await;
 }
-

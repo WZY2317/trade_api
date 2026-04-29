@@ -517,7 +517,7 @@ impl UtaAccountRsp {
             .unwrap_or(Decimal::ZERO);
 
         // 兼容旧字段(coin)和新字段(assets)
-        let mut all_assets = if !self.coin.is_empty() {
+        let all_assets = if !self.coin.is_empty() {
             self.coin
         } else {
             self.assets
@@ -586,9 +586,7 @@ where
     D: serde::Deserializer<'de>,
     T: serde::Deserialize<'de>,
 {
-    use serde::de::Error as _;
-    Ok(Option::<Vec<T>>::deserialize(deserializer)?
-        .unwrap_or_else(|| Vec::new()))
+    Ok(Option::<Vec<T>>::deserialize(deserializer)?.unwrap_or_else(|| Vec::new()))
 }
 
 #[derive(Deserialize, Debug)]
@@ -1896,7 +1894,11 @@ pub struct UtaOrderInfoRsp {
     pub client_oid: String,
     #[serde(rename = "cumExecQty", alias = "baseVolume")]
     pub base_volume: Decimal,
-    #[serde(rename = "avgPrice", alias = "priceAvg", deserialize_with = "de_empty_str_to_default")]
+    #[serde(
+        rename = "avgPrice",
+        alias = "priceAvg",
+        deserialize_with = "de_empty_str_to_default"
+    )]
     pub price_avg: Decimal,
     #[serde(default)]
     pub fee: Decimal,
@@ -1912,9 +1914,17 @@ pub struct UtaOrderInfoRsp {
     pub order_type: UtaOrderType,
     pub trade_side: TradeSide,
     pub reduce_only: String,
-    #[serde(rename = "createdTime", alias = "cTime", deserialize_with = "de_from_str")]
+    #[serde(
+        rename = "createdTime",
+        alias = "cTime",
+        deserialize_with = "de_from_str"
+    )]
     pub c_time: u64,
-    #[serde(rename = "updatedTime", alias = "uTime", deserialize_with = "de_from_str")]
+    #[serde(
+        rename = "updatedTime",
+        alias = "uTime",
+        deserialize_with = "de_from_str"
+    )]
     pub u_time: u64,
 }
 

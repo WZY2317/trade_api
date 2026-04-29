@@ -1,10 +1,14 @@
+#![allow(dead_code)]
+
 use crate::base::ws::{AsyncWs, Subscribe, SubscribeDepthLevel, WsRead, WsWrite};
 use crate::base::{self, model::OrderBook};
+use crate::swap::model::PrefixMulExt;
 use common::Error;
 use hmac::Mac;
 use rust_decimal::Decimal;
 use rustc_hash::FxHashMap;
 use std::collections::VecDeque;
+use std::str::FromStr;
 use url::Url;
 use ws_tool::frame::OpCode;
 use ws_tool::http::Uri;
@@ -56,7 +60,7 @@ impl XtLocalOrderBook {
             // should never happen for incremental stream; tolerate.
         }
 
-        if up.fu <= self.last_update_id + 1 && up.u >= self.last_update_id + 1 {
+        if up.fu <= self.last_update_id + 1 && up.u > self.last_update_id {
             // ok (covers first after snapshot)
         } else if up.pu != self.last_update_id {
             // out of sequence: buffer this update and mark for snapshot reinit.
@@ -148,15 +152,13 @@ fn parse_levels(level: SubscribeDepthLevel) -> u32 {
 }
 
 fn to_xt_symbol(sym: &base::Symbol) -> String {
-    format!("{}_{}", sym.base, sym.quote).to_ascii_lowercase()
+    crate::swap::model::XtSymbol::new(sym.clone()).to_xt_string()
 }
 
 fn symbol_from_xt(s: &str) -> base::Symbol {
-    let parts = s.split('_').collect::<Vec<_>>();
-    let base = parts.first().copied().unwrap_or("").to_ascii_uppercase();
-    let quote = parts.get(1).copied().unwrap_or("usdt").to_ascii_uppercase();
-    let quote = quote.parse().unwrap_or(base::QuoteCcy::Other);
-    base::Symbol { base, quote }
+    crate::swap::model::XtSymbol::from_str(s)
+        .map(|x| x.inner)
+        .unwrap_or_else(|_| base::Symbol::new(s))
 }
 
 fn parse_levels_book(
@@ -166,13 +168,19 @@ fn parse_levels_book(
     asks: Vec<(String, String)>,
     bids: Vec<(String, String)>,
 ) -> OrderBook {
+    let prefix_mul = crate::swap::model::SWAP_SYMBOL_TO_PREFIX_MUL
+        .get(&symbol.base)
+        .copied()
+        .unwrap_or(1);
     let mut asks = asks
         .into_iter()
         .filter_map(|(p, q)| Some((p.parse::<Decimal>().ok()?, q.parse::<Decimal>().ok()?)))
+        .map(|(p, q)| (prefix_mul.price2base(p), prefix_mul.qty2base(q)))
         .collect::<Vec<_>>();
     let mut bids = bids
         .into_iter()
         .filter_map(|(p, q)| Some((p.parse::<Decimal>().ok()?, q.parse::<Decimal>().ok()?)))
+        .map(|(p, q)| (prefix_mul.price2base(p), prefix_mul.qty2base(q)))
         .collect::<Vec<_>>();
 
     asks.sort_by(|a, b| a.0.cmp(&b.0));
@@ -217,7 +225,9 @@ impl XtSwapAsyncWs {
     }
 
     fn has_private(sub: &Subscribe) -> bool {
-        sub.order_update_cb.is_some() || sub.execution_update_cb.is_some() || sub.account_update_cb.is_some()
+        sub.order_update_cb.is_some()
+            || sub.execution_update_cb.is_some()
+            || sub.account_update_cb.is_some()
     }
 
     fn has_public(sub: &Subscribe) -> bool {
@@ -225,13 +235,24 @@ impl XtSwapAsyncWs {
     }
 
     fn sign_query(&self, path: &str, query: &str, ts_ms: u64) -> Result<String, Error> {
-        let fixed_header = format!("validate-appkey={}&validate-timestamp={}", self.config.key, ts_ms);
-        let original = format!("{fixed_header}#{path}#{query}");
-        let mut mac =
-            hmac::Hmac::<sha2::Sha256>::new_from_slice(self.config.secret.as_bytes()).map_err(|e| Error::new(&e.to_string()))?;
+        let fixed_header = format!(
+            "validate-appkey={}&validate-timestamp={}",
+            self.config.key, ts_ms
+        );
+        // XT futures signature string rule:
+        // - fixed headers + `#` + request path
+        // - if query is non-empty, append `#` + query_string
+        // - if query is empty, DO NOT append trailing `#`
+        let original = if query.is_empty() {
+            format!("{fixed_header}#{path}")
+        } else {
+            format!("{fixed_header}#{path}#{query}")
+        };
+        let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(self.config.secret.as_bytes())
+            .map_err(|e| Error::new(&e.to_string()))?;
         mac.update(original.as_bytes());
         let bytes = mac.finalize().into_bytes();
-        Ok(format!("{bytes:02x}"))
+        Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
     }
 
     async fn get_listen_key(&mut self) -> Result<String, Error> {
@@ -264,7 +285,11 @@ impl XtSwapAsyncWs {
                     .and_then(|x| x.as_str())
                     .map(|s| s.to_string())
             })
-            .or_else(|| v.get("listenKey").and_then(|x| x.as_str()).map(|s| s.to_string()))
+            .or_else(|| {
+                v.get("listenKey")
+                    .and_then(|x| x.as_str())
+                    .map(|s| s.to_string())
+            })
             .unwrap_or_default();
 
         if listen_key.is_empty() {
@@ -282,7 +307,10 @@ impl XtSwapAsyncWs {
         let base = Url::parse(HOST).unwrap();
         let url = base.join("/future/market/v1/public/q/depth").unwrap();
         let level = level.to_string();
-        let url = Url::parse_with_params(url.as_str(), &[("symbol", xt_symbol), ("level", level.as_str())])?;
+        let url = Url::parse_with_params(
+            url.as_str(),
+            &[("symbol", xt_symbol), ("level", level.as_str())],
+        )?;
         let bytes = self.http.get(url).send().await?.bytes().await?;
         let resp: XtResp<XtDepthSnapshot> = sonic_rs::from_slice(&bytes)?;
         if resp.return_code != 0 {
@@ -333,7 +361,7 @@ impl XtSwapAsyncWs {
         out
     }
 
-    async fn flush_pending(&mut self, key: &str) -> Result<Option<OrderBook>, Error> {
+    fn flush_pending(&mut self, key: &str) -> Result<Option<OrderBook>, Error> {
         let mut last = None;
         let pending = self
             .local_books
@@ -354,7 +382,7 @@ impl XtSwapAsyncWs {
         let ob = parse_levels_book(self.exchange(), symbol, snap.t, snap.asks, snap.bids);
         let book = self.local_books.entry(xt_symbol.to_string()).or_default();
         book.set_snapshot(snap.u, ob);
-        let _ = self.flush_pending(xt_symbol).await?;
+        let _ = self.flush_pending(xt_symbol)?;
         Ok(())
     }
 }
@@ -381,10 +409,14 @@ impl AsyncWs for XtSwapAsyncWs {
         self.depth_level = sub.depth_level.unwrap_or(SubscribeDepthLevel::Full);
         // Validate ws kind routing
         if self.ws_kind == XtWsKind::Market && Self::has_private(&sub) {
-            return Err(Error::new("xt ws kind mismatch: private subscribe on market ws"));
+            return Err(Error::new(
+                "xt ws kind mismatch: private subscribe on market ws",
+            ));
         }
         if self.ws_kind == XtWsKind::User && Self::has_public(&sub) {
-            return Err(Error::new("xt ws kind mismatch: public subscribe on user ws"));
+            return Err(Error::new(
+                "xt ws kind mismatch: public subscribe on user ws",
+            ));
         }
 
         self.sub = sub;
@@ -392,7 +424,9 @@ impl AsyncWs for XtSwapAsyncWs {
         let params = if self.ws_kind == XtWsKind::Market {
             Self::build_sub_params(&self.sub)
         } else {
-            if self.listen_key.is_empty() || common::time().saturating_sub(self.listen_key_created_at_s) > 30 * 60 {
+            if self.listen_key.is_empty()
+                || common::time().saturating_sub(self.listen_key_created_at_s) > 30 * 60
+            {
                 let _ = self.get_listen_key().await?;
             }
             self.build_user_sub_params(&self.sub, &self.listen_key)
@@ -408,7 +442,11 @@ impl AsyncWs for XtSwapAsyncWs {
             id: String,
         }
         let req = Req {
-            method: if sub_or_unsub { "SUBSCRIBE" } else { "UNSUBSCRIBE" },
+            method: if sub_or_unsub {
+                "SUBSCRIBE"
+            } else {
+                "UNSUBSCRIBE"
+            },
             params,
             id: common::time_ms().to_string(),
         };
@@ -416,18 +454,23 @@ impl AsyncWs for XtSwapAsyncWs {
         w.send(OpCode::Text, s.as_bytes()).await?;
 
         // For incremental depth, initialize local books with REST snapshot then replay cached events.
-        if self.ws_kind == XtWsKind::Market && sub_or_unsub && self.sub.depth_cb.is_some() && self.depth_level == SubscribeDepthLevel::Full {
+        if self.ws_kind == XtWsKind::Market
+            && sub_or_unsub
+            && self.sub.depth_cb.is_some()
+            && self.depth_level == SubscribeDepthLevel::Full
+        {
             let symbols = self.sub.symbols.clone();
             for sym in &symbols {
                 let xt_sym = to_xt_symbol(sym);
                 let snap = self.fetch_snapshot(&xt_sym, 500).await?;
-                let ob = parse_levels_book(self.exchange(), sym.clone(), snap.t, snap.asks, snap.bids);
+                let ob =
+                    parse_levels_book(self.exchange(), sym.clone(), snap.t, snap.asks, snap.bids);
                 let key = xt_sym.clone();
                 self.local_books
                     .entry(key.clone())
                     .or_default()
                     .set_snapshot(snap.u, ob);
-                let _ = self.flush_pending(&key).await?;
+                let _ = self.flush_pending(&key)?;
             }
         }
 
@@ -479,8 +522,12 @@ impl AsyncWs for XtSwapAsyncWs {
             if let Ok(env) = sonic_rs::from_slice::<XtWsEnvelope<XtUserBalanceData>>(msg) {
                 if env.topic == "balance" {
                     if let Some(ref cb) = self.sub.account_update_cb {
-                        if env.data.coin.eq_ignore_ascii_case(base::USDT) && env.data.underlying_type == 2 {
-                            let frozen = env.data.open_order_margin_frozen + env.data.isolated_margin + env.data.crossed_margin;
+                        if env.data.coin.eq_ignore_ascii_case(base::USDT)
+                            && env.data.underlying_type == 2
+                        {
+                            let frozen = env.data.open_order_margin_frozen
+                                + env.data.isolated_margin
+                                + env.data.crossed_margin;
                             let available = (env.data.wallet_balance - frozen).max(Decimal::ZERO);
                             cb(base::BalanceWs {
                                 total: env.data.wallet_balance,
@@ -500,16 +547,22 @@ impl AsyncWs for XtSwapAsyncWs {
         if let Ok(env) = sonic_rs::from_slice::<XtWsEnvelope<XtWsDepthUpdateData>>(msg) {
             if env.topic == "depth_update" || env.event.starts_with("depth_update@") {
                 let d = env.data;
-                let asks = d
-                    .a
-                    .into_iter()
-                    .filter_map(|(p, q)| Some((p.parse::<Decimal>().ok()?, q.parse::<Decimal>().ok()?)))
-                    .collect::<Vec<_>>();
-                let bids = d
-                    .b
-                    .into_iter()
-                    .filter_map(|(p, q)| Some((p.parse::<Decimal>().ok()?, q.parse::<Decimal>().ok()?)))
-                    .collect::<Vec<_>>();
+                let base_raw = d.s.split('_').next().unwrap_or("").to_ascii_uppercase();
+                let (prefix_mul, _base) = crate::swap::model::split_prefix_mul(&base_raw);
+                let asks =
+                    d.a.into_iter()
+                        .filter_map(|(p, q)| {
+                            Some((p.parse::<Decimal>().ok()?, q.parse::<Decimal>().ok()?))
+                        })
+                        .map(|(p, q)| (prefix_mul.price2base(p), prefix_mul.qty2base(q)))
+                        .collect::<Vec<_>>();
+                let bids =
+                    d.b.into_iter()
+                        .filter_map(|(p, q)| {
+                            Some((p.parse::<Decimal>().ok()?, q.parse::<Decimal>().ok()?))
+                        })
+                        .map(|(p, q)| (prefix_mul.price2base(p), prefix_mul.qty2base(q)))
+                        .collect::<Vec<_>>();
                 let up = XtDepthUpdate {
                     s: d.s.clone(),
                     pu: d.pu,
@@ -531,7 +584,11 @@ impl AsyncWs for XtSwapAsyncWs {
                     return Ok(Some(common::time()));
                 }
                 if let Some(ob) = book.update(up)? {
-                    let bt = self.sub.book_ticker_cb.as_ref().map(|_| base::BookTicker::from(&ob));
+                    let bt = self
+                        .sub
+                        .book_ticker_cb
+                        .as_ref()
+                        .map(|_| base::BookTicker::from(&ob));
                     if let Some(cb) = &self.sub.depth_cb {
                         cb(ob).await;
                     }
@@ -561,7 +618,11 @@ impl AsyncWs for XtSwapAsyncWs {
                 let d = env.data;
                 let symbol = symbol_from_xt(&d.s);
                 let ob = parse_levels_book(self.exchange(), symbol, d.t, d.a, d.b);
-                let bt = self.sub.book_ticker_cb.as_ref().map(|_| base::BookTicker::from(&ob));
+                let bt = self
+                    .sub
+                    .book_ticker_cb
+                    .as_ref()
+                    .map(|_| base::BookTicker::from(&ob));
                 if let Some(cb) = &self.sub.depth_cb {
                     cb(ob).await;
                 }
@@ -641,11 +702,20 @@ struct XtUserOrderData {
 impl XtUserOrderData {
     fn to_base(self) -> base::Order {
         let symbol = symbol_from_xt(&self.symbol);
+        let cs = crate::swap::model::contract_size_by_base(&symbol.base);
         base::Order {
             exchange: base::Exchange::XtSwap,
             symbol,
-            side: if self.order_side == "BUY" { base::Side::Buy } else { base::Side::Sell },
-            typ: if self.order_type == "LIMIT" { base::OrderType::Limit } else { base::OrderType::Market },
+            side: if self.order_side == "BUY" {
+                base::Side::Buy
+            } else {
+                base::Side::Sell
+            },
+            typ: if self.order_type == "LIMIT" {
+                base::OrderType::Limit
+            } else {
+                base::OrderType::Market
+            },
             time_in_force: match self.time_in_force.as_str() {
                 "IOC" => base::TimeInForce::IOC,
                 "FOK" => base::TimeInForce::FOK,
@@ -653,9 +723,14 @@ impl XtUserOrderData {
                 _ => base::TimeInForce::GTC,
             },
             order_id: self.order_id,
-            custom_order_id: if self.client_order_id.is_empty() { None } else { Some(self.client_order_id) },
-            amount: self.orig_qty,
-            filled_amount: self.executed_qty,
+            custom_order_id: if self.client_order_id.is_empty() {
+                None
+            } else {
+                Some(self.client_order_id)
+            },
+            // XT returns contracts; convert back to qty.
+            amount: self.orig_qty * cs,
+            filled_amount: self.executed_qty * cs,
             avg_price: self.avg_price,
             price: Some(self.price),
             // These fields are not directly provided by XT order push; keep consistent defaults.
@@ -671,7 +746,11 @@ impl XtUserOrderData {
                 "EXPIRED" => base::OrderState::Expired,
                 _ => base::OrderState::PendingNew,
             },
-            position_side: if self.position_side == "LONG" { base::PosSide::Long } else { base::PosSide::Short },
+            position_side: if self.position_side == "LONG" {
+                base::PosSide::Long
+            } else {
+                base::PosSide::Short
+            },
             ..Default::default()
         }
     }
@@ -703,6 +782,7 @@ struct XtUserTradeData {
 impl XtUserTradeData {
     fn to_execution(self) -> base::Execution {
         let symbol = symbol_from_xt(&self.symbol);
+        let cs = crate::swap::model::contract_size_by_base(&symbol.base);
         base::Execution {
             time_ms: self.timestamp,
             local_time_ms: common::time_ms(),
@@ -710,13 +790,21 @@ impl XtUserTradeData {
             symbol,
             execution_type: base::ExecutionType::Trade,
             last_price: self.price,
-            last_amount: self.quantity,
+            // XT returns contracts; convert back to qty.
+            last_amount: self.quantity * cs,
             order_id: self.order_id,
             custom_order_id: self.client_order_id,
-            filled_amount: self.quantity,
+            filled_amount: self.quantity * cs,
             average_price: self.price,
-            side: Some(if self.order_side == "BUY" { base::Side::Buy } else { base::Side::Sell }),
-            fee: self.fee.map(|f| base::Fee { fee: f, fee_ccy: base::USDT.to_string() }),
+            side: Some(if self.order_side == "BUY" {
+                base::Side::Buy
+            } else {
+                base::Side::Sell
+            }),
+            fee: self.fee.map(|f| base::Fee {
+                fee: f,
+                fee_ccy: base::USDT.to_string(),
+            }),
         }
     }
 }
@@ -905,7 +993,8 @@ mod tests {
           }
         }"#;
         let env: XtWsEnvelope<XtUserBalanceData> = sonic_rs::from_slice(json).unwrap();
-        let frozen = env.data.open_order_margin_frozen + env.data.isolated_margin + env.data.crossed_margin;
+        let frozen =
+            env.data.open_order_margin_frozen + env.data.isolated_margin + env.data.crossed_margin;
         assert_eq!(frozen, dec!(18));
     }
 
@@ -955,4 +1044,3 @@ mod tests {
         assert_eq!(bt.bid_qty, dec!(3));
     }
 }
-

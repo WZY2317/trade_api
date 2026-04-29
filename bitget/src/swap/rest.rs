@@ -828,6 +828,7 @@ impl BgSwapAsyncRest {
     }
 
     #[inline]
+    #[allow(clippy::too_many_arguments)]
     pub async fn req_with_api_version<T: DeserializeOwned>(
         &self,
         api_version: &'static str,

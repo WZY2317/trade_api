@@ -1618,8 +1618,8 @@ impl From<OrderTradeUpdate> for Order {
             custom_order_id: Some(v.client_order_id),
             reduce_only: v.reduce_only,
             price: Some(prefix_mul.price2base(v.price)),
-            trade_ns: value.trans_time as i64 * 1_000_000,//撮合时间
-            tick_ns:value.event_time as i64 * 1_000_000,//事件时间
+            trade_ns: value.trans_time as i64 * 1_000_000, //撮合时间
+            tick_ns: value.event_time as i64 * 1_000_000,  //事件时间
             amount: v.amount,
             time_in_force: v.time_in_force.into(),
             ..Default::default()
@@ -1815,7 +1815,6 @@ impl Depth {
                 .into_iter()
                 .map(|(p, a)| (prefix_mul.price2base(p), prefix_mul.qty2base(a)))
                 .collect(),
-            ..Default::default()
         }
     }
 }
@@ -2183,7 +2182,13 @@ mod tests {
         Decimal::new(value, 0)
     }
 
-    fn test_depth_update(u_first: u64, u_last: u64, pu: u64, ask: Decimal, bid: Decimal) -> DepthUpdate {
+    fn test_depth_update(
+        u_first: u64,
+        u_last: u64,
+        pu: u64,
+        ask: Decimal,
+        bid: Decimal,
+    ) -> DepthUpdate {
         DepthUpdate {
             E: 123456789,
             s: test_bn_symbol(),
@@ -2252,7 +2257,10 @@ mod tests {
             needs_reinit: false,
         };
 
-        assert!(local.update(test_depth_update(90, 99, 89, dec(102), dec(99))).unwrap().is_none());
+        assert!(local
+            .update(test_depth_update(90, 99, 89, dec(102), dec(99)))
+            .unwrap()
+            .is_none());
         assert!(local.order_book_is_initialized);
         assert!(!local.is_initialized);
 
@@ -2270,8 +2278,14 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(local.prev_final_update_id, 103);
-        assert!(second.asks.iter().any(|level| level.0 == dec(103) && level.1 == dec(3)));
-        assert!(second.bids.iter().any(|level| level.0 == dec(98) && level.1 == dec(2)));
+        assert!(second
+            .asks
+            .iter()
+            .any(|level| level.0 == dec(103) && level.1 == dec(3)));
+        assert!(second
+            .bids
+            .iter()
+            .any(|level| level.0 == dec(98) && level.1 == dec(2)));
     }
 
     #[test]
@@ -2292,7 +2306,9 @@ mod tests {
             needs_reinit: false,
         };
 
-        let result = local.update(test_depth_update(106, 107, 104, dec(102), dec(99))).unwrap();
+        let result = local
+            .update(test_depth_update(106, 107, 104, dec(102), dec(99)))
+            .unwrap();
         assert!(result.is_none());
         assert!(!local.is_initialized);
         // order_book_is_initialized 保持 true，避免触发阻塞 REST；由调用方异步处理重新初始化
@@ -2326,7 +2342,10 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(local.is_initialized);
-        assert!(!local.needs_reinit, "first message with pu < lastUpdateId should NOT trigger needs_reinit");
+        assert!(
+            !local.needs_reinit,
+            "first message with pu < lastUpdateId should NOT trigger needs_reinit"
+        );
         assert_eq!(local.prev_final_update_id, 105);
         assert_eq!(first.symbol.base, "BTC");
 

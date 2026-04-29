@@ -33,4 +33,3 @@ fn test_hmac_sha256_hex_matches_docs_example() {
     let expected = "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8";
     assert_eq!(hmac_sha256_hex(secret, original), expected);
 }
-

@@ -1,3 +1,5 @@
+#![allow(dead_code)]
+
 use super::GET_SPOT_INFO;
 use chrono::DateTime;
 use common::Error;

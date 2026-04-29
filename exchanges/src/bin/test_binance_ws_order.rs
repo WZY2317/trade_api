@@ -1,6 +1,4 @@
-use std::env;
-
-use ex_core::{Exchange, ExConfig, Order, Symbol};
+use ex_core::{ExConfig, Exchange, Order, Symbol};
 use exchanges::NewAsyncWs;
 
 #[tokio::main]
@@ -8,15 +6,12 @@ async fn main() {
     common::init_logger();
 
     let exchange = Exchange::BinanceSwap;
-    let config = ExConfig{
+    let config = ExConfig {
         key: "".to_string(),
         secret: "".to_string(),
         ..Default::default()
     };
-    let symbols =vec![
-        Symbol::new("RAVE"),
-        Symbol::new("KAT"),
-    ];
+    let symbols = vec![Symbol::new("RAVE"), Symbol::new("KAT")];
 
     log::info!(
         "starting BinanceSwap order ws test, symbols={symbols:?}, testnet={} proxy={:?}",

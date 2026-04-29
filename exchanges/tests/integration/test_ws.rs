@@ -54,8 +54,8 @@ mod async_swap {
             };
             Box::pin(future)
         };
-        let config = ExConfig{
-            is_unified:true,
+        let config = ExConfig {
+            is_unified: true,
             ..Default::default()
         };
         let async_ws = AsyncWebsocket::new(Exchange::BitgetSwap, config);
@@ -75,7 +75,10 @@ mod async_swap {
         // Keep one sender alive in this scope so callback not firing reports timeout
         // instead of channel-closed false negative.
         let _tx_guard = tx;
-        assert!(recv.is_some(), "bitget orderbook callback channel closed unexpectedly");
+        assert!(
+            recv.is_some(),
+            "bitget orderbook callback channel closed unexpectedly"
+        );
         run_handle.abort();
     }
 
@@ -133,7 +136,10 @@ mod async_swap {
         run_handle.abort();
         let _tx_guard = tx;
 
-        assert!(recv_count >= 50, "received too few books1 callbacks: {recv_count}");
+        assert!(
+            recv_count >= 50,
+            "received too few books1 callbacks: {recv_count}"
+        );
         assert!(
             !deltas_ms.is_empty(),
             "failed to collect valid inter-message interval samples"

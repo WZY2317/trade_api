@@ -915,7 +915,9 @@ impl AsyncWs for BnSwapAsyncWs {
             self.ws_kind = desired_kind;
             // Save latest request so reconnect path can replay it on the correct endpoint.
             self.sub = sub;
-            return Err(Error::new("binance ws endpoint changed, reconnect required"));
+            return Err(Error::new(
+                "binance ws endpoint changed, reconnect required",
+            ));
         }
 
         if let Some(level) = sub.depth_level {
@@ -958,7 +960,10 @@ impl AsyncWs for BnSwapAsyncWs {
                 }
             }
         }
-        if sub.order_update_cb.is_some() || sub.pos_update_cb.is_some() || sub.account_update_cb.is_some() {
+        if sub.order_update_cb.is_some()
+            || sub.pos_update_cb.is_some()
+            || sub.account_update_cb.is_some()
+        {
             if sub_or_unsub && self.listen_key.is_empty() {
                 self.listen_key = self.rest.create_listen_key().await?;
                 self.listen_key_created_at = common::time();

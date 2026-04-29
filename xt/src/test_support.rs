@@ -27,8 +27,18 @@ pub fn fixed_header(appkey: &str, timestamp_ms: u64) -> String {
     format!("validate-appkey={appkey}&validate-timestamp={timestamp_ms}")
 }
 
-pub fn futures_unencrypted_string_body(appkey: &str, timestamp_ms: u64, endpoint: &str, body: &str) -> String {
-    format!("{}#{}#{}", fixed_header(appkey, timestamp_ms), endpoint, body)
+pub fn futures_unencrypted_string_body(
+    appkey: &str,
+    timestamp_ms: u64,
+    endpoint: &str,
+    body: &str,
+) -> String {
+    format!(
+        "{}#{}#{}",
+        fixed_header(appkey, timestamp_ms),
+        endpoint,
+        body
+    )
 }
 
 pub fn futures_unencrypted_string_query(
@@ -48,10 +58,6 @@ pub fn futures_unencrypted_string_query(
 pub fn markets_from_symbol_list_json(json: &str) -> Vec<ex_core::Market> {
     #[derive(serde::Deserialize)]
     struct Wrap {
-        #[serde(default)]
-        error: serde_json::Value,
-        #[serde(default)]
-        msgInfo: String,
         result: crate::swap::model::SymbolListResult,
         #[serde(rename = "returnCode")]
         return_code: i32,
@@ -113,9 +119,10 @@ pub fn funding_from_funding_rate_json(symbol: ex_core::Symbol, json: &str) -> ex
     }
     let w: Wrap = sonic_rs::from_str(json).unwrap();
     assert_eq!(w.return_code, 0);
-    let next_funding_at = chrono::DateTime::from_timestamp_millis(w.result.next_collection_time as i64)
-        .unwrap()
-        .naive_utc();
+    let next_funding_at =
+        chrono::DateTime::from_timestamp_millis(w.result.next_collection_time as i64)
+            .unwrap()
+            .naive_utc();
     ex_core::Funding {
         exchange: ex_core::Exchange::XtSwap,
         symbol,
@@ -126,24 +133,17 @@ pub fn funding_from_funding_rate_json(symbol: ex_core::Symbol, json: &str) -> ex
     }
 }
 
-pub fn build_create_order_json(order: &ex_core::Order, params: Option<&ex_core::PostOrderParams>) -> String {
+pub fn build_create_order_json(
+    order: &ex_core::Order,
+    _params: Option<&ex_core::PostOrderParams>,
+) -> String {
     use rust_decimal::prelude::ToPrimitive;
     let amt = order.amount;
     let truncated = amt.trunc();
     assert_eq!(truncated, amt, "origQty must be integer contracts");
     let orig_qty = truncated.to_i64().unwrap();
-    let req = crate::swap::rest::XtSwapRest::build_create_order_req(order, params, orig_qty);
+    let req = crate::swap::rest::XtSwapRest::build_create_order_req(order, orig_qty);
     serde_json::to_string(&req).unwrap()
 }
 
-pub fn build_update_order_json_for_tpsl(
-    order_id: &str,
-    price: rust_decimal::Decimal,
-    orig_qty: i64,
-    order_tif: ex_core::TimeInForce,
-    params: &ex_core::PostOrderParams,
-) -> Option<String> {
-    crate::swap::rest::XtSwapRest::build_update_order_req_for_tpsl(order_id, price, orig_qty, order_tif, params)
-        .map(|req| serde_json::to_string(&req).unwrap())
-}
-
+// TP/SL helpers removed for now.

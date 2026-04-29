@@ -8,7 +8,6 @@ version.workspace = true
 [dependencies]
 common.workspace = true
 ex_core.workspace = true
-
 hmac.workspace = true
 sha2.workspace = true
 rust_decimal.workspace = true
@@ -22,6 +21,8 @@ url.workspace = true
 ws-tool.workspace = true
 rustc-hash.workspace = true
 reqwest.workspace = true
+once_cell.workspace = true
+tokio.workspace = true
 
 [lints]
 workspace = true

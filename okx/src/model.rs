@@ -1342,6 +1342,7 @@ impl OrderCategory {
 }
 
 #[derive(Deserialize, Clone, Debug)]
+#[allow(dead_code)]
 pub enum TradeExecType {
     #[serde(rename = "M")]
     Maker,

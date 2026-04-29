@@ -1,7 +1,10 @@
-use ex_core::{CloseTrigger, Order, OrderType, PosSide, PostOrderParams, Side, Symbol, TimeInForce, TriggerAction, TriggerPrice};
+use ex_core::{
+    CloseTrigger, Order, OrderType, PosSide, PostOrderParams, Side, Symbol, TimeInForce,
+    TriggerAction, TriggerPrice,
+};
 use rust_decimal_macros::dec;
 
-use xt::test_support::{build_create_order_json, build_update_order_json_for_tpsl, markets_from_symbol_list_json};
+use xt::test_support::{build_create_order_json, markets_from_symbol_list_json};
 
 #[test]
 fn test_markets_from_symbol_list_json_filters_and_maps_fields() {
@@ -95,45 +98,6 @@ fn test_build_create_order_json_includes_basic_fields_and_tpsl_triggers() {
     assert!(json.contains(r#""price":"100""#) || json.contains(r#""price":100"#));
     assert!(json.contains(r#""timeInForce":"GTC""#));
     assert!(json.contains(r#""positionSide":"LONG""#));
-    assert!(json.contains(r#""triggerProfitPrice":"120""#) || json.contains(r#""triggerProfitPrice":120"#));
-    assert!(json.contains(r#""triggerStopPrice":"90""#) || json.contains(r#""triggerStopPrice":90"#));
 }
 
-#[test]
-fn test_build_update_order_json_for_tpsl_maps_delegate_fields() {
-    let params = PostOrderParams {
-        take_profit: Some(CloseTrigger {
-            trigger_price: TriggerPrice::MarkPrice(dec!(120)),
-            trigger_action: TriggerAction::Limit(dec!(119)),
-        }),
-        stop_loss: Some(CloseTrigger {
-            trigger_price: TriggerPrice::ContractPrice(dec!(90)),
-            trigger_action: TriggerAction::Market,
-        }),
-        ..Default::default()
-    };
-
-    let json = build_update_order_json_for_tpsl(
-        "123",
-        dec!(100),
-        10,
-        TimeInForce::GTC,
-        &params,
-    )
-    .expect("should build update req");
-
-    assert!(json.contains(r#""orderId":"123""#));
-    assert!(json.contains(r#""triggerProfitPrice":"120""#) || json.contains(r#""triggerProfitPrice":120"#));
-    assert!(json.contains(r#""triggerStopPrice":"90""#) || json.contains(r#""triggerStopPrice":90"#));
-    // MarkPrice -> MARK_PRICE or ContractPrice -> LATEST_PRICE
-    assert!(
-        json.contains(r#""triggerPriceType":"MARK_PRICE""#)
-            || json.contains(r#""triggerPriceType":"LATEST_PRICE""#)
-    );
-    // TP limit delegate
-    assert!(json.contains(r#""profitDelegateOrderType":"LIMIT""#));
-    assert!(json.contains(r#""profitDelegatePrice":"119""#) || json.contains(r#""profitDelegatePrice":119"#));
-    // SL market delegate
-    assert!(json.contains(r#""stopDelegateOrderType":"MARKET""#));
-}
-
+// NOTE: TP/SL update logic has been intentionally removed from XT implementation for now.

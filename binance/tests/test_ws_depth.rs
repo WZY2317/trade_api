@@ -1,9 +1,12 @@
+#![allow(clippy::field_reassign_with_default)]
+
 use binance::{BnSwapAsyncWs, DepthLevel};
 use ex_core::{AsyncWs, ExConfig, Subscribe, Symbol};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use ws_tool::frame::OpCode;
 
+#[allow(clippy::field_reassign_with_default)]
 async fn run_ws_once(ws: &mut BnSwapAsyncWs, sub: Subscribe, msg_limit: usize) {
     let uri = ws.ws_uri();
     let mut got = 0usize;
@@ -54,7 +57,10 @@ async fn run_ws_once(ws: &mut BnSwapAsyncWs, sub: Subscribe, msg_limit: usize) {
         }
 
         retry += 1;
-        assert!(retry <= 8, "ws disconnected too many times before enough messages");
+        assert!(
+            retry <= 8,
+            "ws disconnected too many times before enough messages"
+        );
     }
 }
 
@@ -107,7 +113,10 @@ async fn run_ws_once_until_depth_cb(
         }
 
         retry += 1;
-        assert!(retry <= 8, "ws disconnected too many times before enough callback messages");
+        assert!(
+            retry <= 8,
+            "ws disconnected too many times before enough callback messages"
+        );
     }
 }
 
@@ -123,7 +132,11 @@ async fn test_depth_full() {
     sub.depth_cb = Some(Box::new(|order_book| {
         Box::pin(async move {
             println!("Full Depth - Symbol: {:?}", order_book.symbol);
-            println!("  asks: {}, bids: {}", order_book.asks.len(), order_book.bids.len());
+            println!(
+                "  asks: {}, bids: {}",
+                order_book.asks.len(),
+                order_book.bids.len()
+            );
             assert!(!order_book.asks.is_empty());
             assert!(!order_book.bids.is_empty());
         })
@@ -180,12 +193,16 @@ async fn test_depth_level10() {
     sub.depth_cb = Some(Box::new(|order_book| {
         Box::pin(async move {
             println!("Level 10 Depth - Symbol: {:?}", order_book.symbol);
-            println!("  asks: {}, bids: {}", order_book.asks.len(), order_book.bids.len());
+            println!(
+                "  asks: {}, bids: {}",
+                order_book.asks.len(),
+                order_book.bids.len()
+            );
             assert!(!order_book.asks.is_empty());
             assert!(!order_book.bids.is_empty());
         })
     }));
-    
+
     run_ws_once(&mut ws, sub, 3).await;
 }
 
@@ -201,7 +218,11 @@ async fn test_depth_level20() {
     sub.depth_cb = Some(Box::new(|order_book| {
         Box::pin(async move {
             println!("Level 20 Depth - Symbol: {:?}", order_book.symbol);
-            println!("  asks: {}, bids: {}", order_book.asks.len(), order_book.bids.len());
+            println!(
+                "  asks: {}, bids: {}",
+                order_book.asks.len(),
+                order_book.bids.len()
+            );
             assert!(!order_book.asks.is_empty());
             assert!(!order_book.bids.is_empty());
         })

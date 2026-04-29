@@ -16,6 +16,7 @@ use ws_tool::http::Uri;
 
 pub use ex_core::ws::*;
 
+#[allow(clippy::large_enum_variant)]
 pub enum Ws {
     BinanceSwapWs(BinanceSwapWs),
     BinanceSpotWs(BinanceSpotWs),
@@ -102,7 +103,10 @@ async fn ws_main_loop_inner(ex: Exchange, conf: ExConfig, mut operations: Receiv
     async_ws_state_main_loop(&mut state, &conf, &mut operations).await;
 }
 
-pub async fn xt_ws_dispatch(conf: ExConfig, mut operations: Receiver<WsOperate>) -> Result<(), Error> {
+pub async fn xt_ws_dispatch(
+    conf: ExConfig,
+    mut operations: Receiver<WsOperate>,
+) -> Result<(), Error> {
     let (market_tx, mut market_rx) = tokio::sync::mpsc::channel::<WsOperate>(10);
     let (user_tx, mut user_rx) = tokio::sync::mpsc::channel::<WsOperate>(10);
     let conf = Arc::new(conf);
@@ -113,7 +117,10 @@ pub async fn xt_ws_dispatch(conf: ExConfig, mut operations: Receiver<WsOperate>)
         async move {
             loop {
                 if let Some(WsOperate::Subscribe(sub)) = market_rx.recv().await {
-                    market_tx_clone.send(WsOperate::Subscribe(sub)).await.unwrap();
+                    market_tx_clone
+                        .send(WsOperate::Subscribe(sub))
+                        .await
+                        .unwrap();
                     let mut state = AsyncWsImpl::XtSwap(XtSwapAsyncWs::new_with_kind(
                         conf_clone.as_ref().clone(),
                         xt::XtWsKind::Market,
@@ -226,9 +233,8 @@ async fn async_ws_state_main_loop(
     conf: &ExConfig,
     operations: &mut Receiver<WsOperate>,
 ) {
-    let is_expected_endpoint_switch = |msg: &str| {
-        msg.contains("binance ws endpoint changed, reconnect required")
-    };
+    let is_expected_endpoint_switch =
+        |msg: &str| msg.contains("binance ws endpoint changed, reconnect required");
 
     let mut uri = state.ws_uri();
     let (mut r, mut w) = reconnect(&uri, conf.proxy.as_deref()).await;

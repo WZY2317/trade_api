@@ -421,6 +421,7 @@ impl From<Transfer> for TransferReq {
 }
 
 #[derive(Debug, Serialize)]
+#[allow(dead_code)]
 pub enum SubAccountType {
     Spot,
     Margin,

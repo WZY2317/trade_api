@@ -1063,7 +1063,6 @@ impl UtaDepthRsp {
             time_ms: self.ts,
             asks,
             bids,
-            ..Default::default()
         }
     }
 }
@@ -1150,24 +1149,45 @@ struct UtaPositionWs {
     symbol: BgSymbol,
     #[serde(deserialize_with = "common::serde_aux::de_from_str")]
     leverage: u8,
-    #[serde(default, deserialize_with = "common::serde_aux::de_empty_str_to_default")]
+    #[serde(
+        default,
+        deserialize_with = "common::serde_aux::de_empty_str_to_default"
+    )]
     available: Decimal,
     /// UTA 在仓位结束/无强平价等场景可能返回空字符串
     #[serde(default, deserialize_with = "common::serde_aux::de_empty_str_to_none")]
     liq_price: Option<Decimal>,
     margin_mode: MgnMode,
-    #[serde(default, deserialize_with = "common::serde_aux::de_empty_str_to_default")]
+    #[serde(
+        default,
+        deserialize_with = "common::serde_aux::de_empty_str_to_default"
+    )]
     unrealised_pnl: Decimal,
-    #[serde(default, deserialize_with = "common::serde_aux::de_empty_str_to_default")]
+    #[serde(
+        default,
+        deserialize_with = "common::serde_aux::de_empty_str_to_default"
+    )]
     mark_price: Decimal,
-    #[serde(default, deserialize_with = "common::serde_aux::de_empty_str_to_default")]
+    #[serde(
+        default,
+        deserialize_with = "common::serde_aux::de_empty_str_to_default"
+    )]
     avg_price: Decimal,
     margin_coin: String,
-    #[serde(default, deserialize_with = "common::serde_aux::de_empty_str_to_default")]
+    #[serde(
+        default,
+        deserialize_with = "common::serde_aux::de_empty_str_to_default"
+    )]
     frozen: Decimal,
-    #[serde(default, deserialize_with = "common::serde_aux::de_empty_str_to_default")]
+    #[serde(
+        default,
+        deserialize_with = "common::serde_aux::de_empty_str_to_default"
+    )]
     margin_size: Decimal,
-    #[serde(default, deserialize_with = "common::serde_aux::de_empty_str_to_default")]
+    #[serde(
+        default,
+        deserialize_with = "common::serde_aux::de_empty_str_to_default"
+    )]
     size: Decimal,
     pos_side: BgPosSide,
     hold_mode: PosMode,
@@ -1191,9 +1211,7 @@ impl From<UtaPositionWs> for Position {
             maint_margin: value.margin_size,
             isolated: matches!(value.margin_mode, MgnMode::Isolated),
             mark_price: prefix_mul.price2base(value.mark_price),
-            liq_price: value
-                .liq_price
-                .map(|p| prefix_mul.price2base(p)),
+            liq_price: value.liq_price.map(|p| prefix_mul.price2base(p)),
             adl: 0,
             initial_margin: value.margin_size,
             ..Default::default()
@@ -1351,7 +1369,10 @@ impl UtaOrderWs {
             custom_order_id: self.client_oid.clone(),
             filled_amount,
             average_price: prefix_mul.price2base(self.avg_price),
-            side: Some(uta_trade_side_to_side(self.trade_side.clone(), self.hold_side)),
+            side: Some(uta_trade_side_to_side(
+                self.trade_side.clone(),
+                self.hold_side,
+            )),
             fee: self
                 .fee_detail
                 .iter()
@@ -1485,10 +1506,10 @@ impl BgSwapAsyncWs {
     }
 
     /// 设置要订阅的深度级别
-    /// 
+    ///
     /// # 参数
     /// - `Full`: 全量深度（包含增量更新）
-    /// - `Level1`: 1档深度 
+    /// - `Level1`: 1档深度
     /// - `Level5`: 5档深度
     /// - `Level50`: 50档深度
     pub fn set_depth_level(&mut self, level: DepthLevel) -> &mut Self {
@@ -1799,16 +1820,10 @@ impl AsyncWs for BgSwapAsyncWs {
                         let mut asks = Vec::new();
                         let mut bids = Vec::new();
                         for (price, qty) in each.asks() {
-                            asks.push((
-                                prefix_mul.price2base(*price),
-                                prefix_mul.qty2base(*qty),
-                            ));
+                            asks.push((prefix_mul.price2base(*price), prefix_mul.qty2base(*qty)));
                         }
                         for (price, qty) in each.bids() {
-                            bids.push((
-                                prefix_mul.price2base(*price),
-                                prefix_mul.qty2base(*qty),
-                            ));
+                            bids.push((prefix_mul.price2base(*price), prefix_mul.qty2base(*qty)));
                         }
                         cb(OrderBook {
                             exchange: EXCHANGE,
@@ -1816,7 +1831,6 @@ impl AsyncWs for BgSwapAsyncWs {
                             time_ms: each.timestamp_ms,
                             asks,
                             bids,
-                            ..Default::default()
                         })
                         .await;
                     }
@@ -1832,16 +1846,10 @@ impl AsyncWs for BgSwapAsyncWs {
                         let mut asks = Vec::new();
                         let mut bids = Vec::new();
                         for (price, qty) in each.asks() {
-                            asks.push((
-                                prefix_mul.price2base(*price),
-                                prefix_mul.qty2base(*qty),
-                            ));
+                            asks.push((prefix_mul.price2base(*price), prefix_mul.qty2base(*qty)));
                         }
                         for (price, qty) in each.bids() {
-                            bids.push((
-                                prefix_mul.price2base(*price),
-                                prefix_mul.qty2base(*qty),
-                            ));
+                            bids.push((prefix_mul.price2base(*price), prefix_mul.qty2base(*qty)));
                         }
                         let order_book = OrderBook {
                             exchange: EXCHANGE,
@@ -2061,7 +2069,7 @@ impl BgSwapAsyncWs {
                     }
                 }
                 common::time_ms()
-            },
+            }
             UtaTopic::Position => {
                 let rsp = sonic_rs::from_str::<Vec<UtaPositionWs>>(json)?;
                 if let Some(cb) = self.sub.pos_update_cb.as_mut() {
@@ -2164,26 +2172,26 @@ impl BgSwapAsyncWs {
                 }
                 if matches!(arg.topic, UtaTopic::Books1) {
                     if let Some(cb) = self.sub.book_ticker_cb.as_mut() {
-                    match cb {
-                        ex_core::BooktickerCallback::Sync(cb) => {
-                            for each in &rsp {
-                                if each.ts < *last_remote_time {
-                                    continue;
+                        match cb {
+                            ex_core::BooktickerCallback::Sync(cb) => {
+                                for each in &rsp {
+                                    if each.ts < *last_remote_time {
+                                        continue;
+                                    }
+                                    *last_remote_time = each.ts;
+                                    cb(each.clone().into_bookticker(symbol.clone()));
                                 }
-                                *last_remote_time = each.ts;
-                                cb(each.clone().into_bookticker(symbol.clone()));
+                            }
+                            ex_core::BooktickerCallback::Async(cb) => {
+                                for each in &rsp {
+                                    if each.ts < *last_remote_time {
+                                        continue;
+                                    }
+                                    *last_remote_time = each.ts;
+                                    cb(each.clone().into_bookticker(symbol.clone())).await;
+                                }
                             }
                         }
-                        ex_core::BooktickerCallback::Async(cb) => {
-                            for each in &rsp {
-                                if each.ts < *last_remote_time {
-                                    continue;
-                                }
-                                *last_remote_time = each.ts;
-                                cb(each.clone().into_bookticker(symbol.clone())).await;
-                            }
-                        }
-                    }
                     }
                 }
                 rsp.last().map(|v| v.ts).unwrap_or_else(common::time_ms)

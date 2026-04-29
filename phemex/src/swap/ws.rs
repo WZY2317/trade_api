@@ -1,3 +1,5 @@
+#![allow(dead_code)]
+
 use super::{
     extract_symbol_info, model::InstType, Channel, DepthIncremental, DepthSnapShot,
     IndexMarketData, OrdersData, WsLoginParams, WsResp,

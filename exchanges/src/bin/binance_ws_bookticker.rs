@@ -1,13 +1,16 @@
+use ex_core::BookTicker;
 use ex_core::{Exchange, Symbol, WebsocketEvent};
 use exchanges::NewAsyncWs;
-use ex_core::BookTicker;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use tokio::sync::Mutex;
 
 #[tokio::main]
 async fn main() {
-    std::env::set_var("RUST_LOG", "info,exchanges::base::ws=debug,binance::swap::ws=debug");
+    std::env::set_var(
+        "RUST_LOG",
+        "info,exchanges::base::ws=debug,binance::swap::ws=debug",
+    );
     common::init_logger();
 
     let ws = Exchange::BinanceSwap.new_ws_async(Default::default());

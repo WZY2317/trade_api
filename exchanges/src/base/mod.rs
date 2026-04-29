@@ -19,7 +19,6 @@ pub use binance::{
     BinanceSpotRest, BinanceSpotWs, BinanceSwapRest, BinanceSwapWs, BnSpotAsyncRest, BnSpotAsyncWs,
     BnSwapAsyncRest, BnSwapAsyncWs,
 };
-pub use xt::{XtSwapAsyncRest, XtSwapAsyncWs, XtSwapRest};
 pub use bitget::{BgSwapAsyncRest, BgSwapAsyncWs, BitgetSpotRest, BitgetSwapRest, BitgetSwapWs};
 pub use coinex_swap::{CeAsyncWs, CeSwapAsyncRest, CoinexSwapRest, CoinexSwapWs};
 pub use gate_swap::{GateAsyncWs, GateSwapAsyncRest, GateSwapRest, GateSwapWs};
@@ -30,3 +29,4 @@ pub use phemex::*;
 pub use reqwest;
 pub use rest::*;
 pub use ws::*;
+pub use xt::{XtSwapAsyncRest, XtSwapAsyncWs, XtSwapRest};

@@ -20,4 +20,4 @@ use tokio as _;
 // `xt/tests/*` 集成测试会用到 `exchanges`，这里声明以通过 `unused_crate_dependencies`。
 #[cfg(test)]
 use exchanges as _;
-
+use tokio as _;

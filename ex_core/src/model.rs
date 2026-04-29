@@ -243,8 +243,10 @@ impl Exchange {
                 .map(|s| format!("BN_{s}"))
                 .unwrap_or_else(|| format!("BN_{}", random_suffix_datetime(29))),
             Exchange::XtSwap => secret
-                .map(|s| format!("XT_{s}"))
-                .unwrap_or_else(|| format!("XT_{}", random_suffix_datetime(29))),
+                // XT futures `/future/trade/v1/order/create` rejects '_' in `clientOrderId`.
+                // Keep it strictly alphanumeric and within 32 chars.
+                .map(|s| format!("XT{s}"))
+                .unwrap_or_else(|| format!("XT{}", random_suffix_datetime(30))),
             Exchange::CoinexSwap => secret
                 .map(|s| format!("CX_{s}"))
                 .unwrap_or_else(|| format!("CX_{}", random_suffix_datetime(29))),

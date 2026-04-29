@@ -1,6 +1,6 @@
-use exchanges::NewAsyncWs;
 use ex_core::ws::SubscribeDepthLevel;
 use ex_core::{ExConfig, Exchange, Symbol};
+use exchanges::NewAsyncWs;
 use std::time::Duration;
 use tokio::sync::mpsc;
 
@@ -32,17 +32,13 @@ async fn test_xt_public_ws_limited_depth_live() {
     let symbols = vec![Symbol::new("BTC")];
 
     let ws = Exchange::XtSwap.new_ws_async(ExConfig::default());
-    ws.subscribe_depth_with_level(
-        symbols,
-        SubscribeDepthLevel::Level20,
-        move |ob| {
-            let tx = tx.clone();
-            async move {
-                println!("[xt limited depth] {}", fmt_ob(&ob, 5));
-                let _ = tx.send(ob);
-            }
-        },
-    );
+    ws.subscribe_depth_with_level(symbols, SubscribeDepthLevel::Level20, move |ob| {
+        let tx = tx.clone();
+        async move {
+            println!("[xt limited depth] {}", fmt_ob(&ob, 5));
+            let _ = tx.send(ob);
+        }
+    });
     let h = tokio::spawn(ws.run());
 
     let ob = tokio::time::timeout(Duration::from_secs(10), rx.recv())
@@ -70,17 +66,13 @@ async fn test_xt_public_ws_incremental_depth_live() {
     let symbols = vec![Symbol::new("BTC"), Symbol::new("ETH")];
 
     let ws = Exchange::XtSwap.new_ws_async(ExConfig::default());
-    ws.subscribe_depth_with_level(
-        symbols,
-        SubscribeDepthLevel::Level1,
-        move |ob| {
-            let tx = tx.clone();
-            async move {
-                // println!("[xt incremental depth] {}", fmt_ob(&ob, 5));
-                let _ = tx.send(ob);
-            }
-        },
-    );
+    ws.subscribe_depth_with_level(symbols, SubscribeDepthLevel::Level1, move |ob| {
+        let tx = tx.clone();
+        async move {
+            // println!("[xt incremental depth] {}", fmt_ob(&ob, 5));
+            let _ = tx.send(ob);
+        }
+    });
     let h = tokio::spawn(ws.run());
 
     let ob = tokio::time::timeout(Duration::from_secs(45), rx.recv())

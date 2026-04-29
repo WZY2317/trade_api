@@ -22,6 +22,7 @@ pub struct Command<T: Serialize> {
 }
 
 #[derive(Serialize, Debug)]
+#[allow(dead_code)]
 pub struct SymbolReq {
     pub symbol: Symbol,
 }

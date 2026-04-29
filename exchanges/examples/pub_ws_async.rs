@@ -38,7 +38,7 @@ async fn main() {
         let mut n = n.lock().unwrap();
         *n = n.wrapping_add(1);
 
-        if *n % 1000 == 0 {
+        if (*n).is_multiple_of(1000) {
             info!("counts: {:?}", bt_counts);
             info!(
                 "zero symbols: {:?}",

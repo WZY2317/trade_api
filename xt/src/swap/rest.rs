@@ -3,9 +3,9 @@ use crate::swap::model::*;
 use common::error::Error;
 use hmac::Mac;
 use rust_decimal::Decimal;
-use rust_decimal::prelude::ToPrimitive;
-use url::Url;
+use std::str::FromStr;
 use url::form_urlencoded;
+use url::Url;
 
 const HOST: &str = "https://fapi.xt.com";
 
@@ -21,12 +21,30 @@ pub struct XtSwapRest {
 impl XtSwapRest {
     pub fn new(conf: base::ExConfig) -> Self {
         let host: Url = HOST.parse().unwrap();
-        let agent = common::agent::new_agent(host.host().unwrap().to_string(), conf.proxy.as_deref());
+        let agent =
+            common::agent::new_agent(host.host().unwrap().to_string(), conf.proxy.as_deref());
         Self {
             host,
             client: agent,
             config: conf,
         }
+    }
+
+    #[inline]
+    fn hex_lower(bytes: &[u8]) -> String {
+        let mut out = String::with_capacity(bytes.len() * 2);
+        for b in bytes {
+            use std::fmt::Write as _;
+            let _ = write!(&mut out, "{:02x}", b);
+        }
+        out
+    }
+
+    pub(crate) fn exchange_info(&self) -> Result<Vec<SymbolInfo>, Error> {
+        let url = self.host.join("/future/market/v3/public/symbol/list")?;
+        let req = self.client.get(url.as_str());
+        let resp: XtResp<SymbolListResult> = base::rest::req_get_resp(req, "")?;
+        Ok(resp.into_result("xt_symbol_list")?.symbols)
     }
 
     fn sign_body(&self, path: &str, body: &str, timestamp_ms: u64) -> Result<String, Error> {
@@ -38,23 +56,40 @@ impl XtSwapRest {
             "validate-appkey={}&validate-timestamp={}",
             self.config.key, timestamp_ms
         );
-        let original = format!("{fixed_header}#{path}#{body}");
+        // Doc defines: fixed_header#end_point#request_body.
+        // In practice, some endpoints send empty body; XT expects *no trailing '#'* when the last part is empty.
+        let original = if body.is_empty() {
+            format!("{fixed_header}#{path}")
+        } else {
+            format!("{fixed_header}#{path}#{body}")
+        };
         let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(self.config.secret.as_bytes())?;
         mac.update(original.as_bytes());
         let bytes = mac.finalize().into_bytes();
-        Ok(format!("{bytes:02x}"))
+        Ok(Self::hex_lower(bytes.as_slice()))
     }
 
-    fn sign_query(&self, path: &str, query_string: &str, timestamp_ms: u64) -> Result<String, Error> {
+    fn sign_query(
+        &self,
+        path: &str,
+        query_string: &str,
+        timestamp_ms: u64,
+    ) -> Result<String, Error> {
         let fixed_header = format!(
             "validate-appkey={}&validate-timestamp={}",
             self.config.key, timestamp_ms
         );
-        let original = format!("{fixed_header}#{path}#{query_string}");
+        // Doc defines: fixed_header#end_point#query_string.
+        // When query_string is empty, avoid producing a trailing '#'.
+        let original = if query_string.is_empty() {
+            format!("{fixed_header}#{path}")
+        } else {
+            format!("{fixed_header}#{path}#{query_string}")
+        };
         let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(self.config.secret.as_bytes())?;
         mac.update(original.as_bytes());
         let bytes = mac.finalize().into_bytes();
-        Ok(format!("{bytes:02x}"))
+        Ok(Self::hex_lower(bytes.as_slice()))
     }
 
     fn build_sorted_query(pairs: Vec<(String, String)>) -> String {
@@ -109,6 +144,21 @@ impl XtSwapRest {
         };
         let ts = common::time_ms();
         let sig = self.sign_query(path, &query, ts)?;
+        if std::env::var("XT_SIGNATURE_DEBUG").unwrap_or_default() == "1" {
+            let fixed_header = format!(
+                "validate-appkey={}&validate-timestamp={}",
+                self.config.key, ts
+            );
+            let original = if query.is_empty() {
+                format!("{fixed_header}#{path}")
+            } else {
+                format!("{fixed_header}#{path}#{query}")
+            };
+            eprintln!("[xt signature debug] method=GET path={path}");
+            eprintln!("[xt signature debug] query={query}");
+            eprintln!("[xt signature debug] unencrypted_string={original}");
+            eprintln!("[xt signature debug] validate-signature={sig}");
+        }
         let mut url = self.host.join(path)?;
         if !query.is_empty() {
             url.set_query(Some(&query));
@@ -131,6 +181,21 @@ impl XtSwapRest {
     ) -> Result<T, Error> {
         let ts = common::time_ms();
         let sig = self.sign_body(path, body, ts)?;
+        if std::env::var("XT_SIGNATURE_DEBUG").unwrap_or_default() == "1" {
+            let fixed_header = format!(
+                "validate-appkey={}&validate-timestamp={}",
+                self.config.key, ts
+            );
+            let original = if body.is_empty() {
+                format!("{fixed_header}#{path}")
+            } else {
+                format!("{fixed_header}#{path}#{body}")
+            };
+            eprintln!("[xt signature debug] method=POST_JSON path={path}");
+            eprintln!("[xt signature debug] body={body}");
+            eprintln!("[xt signature debug] unencrypted_string={original}");
+            eprintln!("[xt signature debug] validate-signature={sig}");
+        }
         let url = self.host.join(path)?;
         let req = self
             .client
@@ -143,16 +208,103 @@ impl XtSwapRest {
         base::rest::req_get_resp::<T>(req, body)
     }
 
+    fn sanitize_client_order_id(id: &str) -> Option<String> {
+        // XT futures rejects some characters (e.g. '_' in "XT_..."), keep strictly alphanumeric.
+        let cleaned = id
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .take(32)
+            .collect::<String>();
+        if cleaned.is_empty() {
+            None
+        } else {
+            Some(cleaned)
+        }
+    }
+
+    fn ensure_client_order_id(order: &mut base::Order) {
+        let desired = order
+            .custom_order_id
+            .clone()
+            .unwrap_or_else(|| EXCHANGE.create_client_id(None));
+        order.custom_order_id = Self::sanitize_client_order_id(&desired)
+            .or_else(|| Self::sanitize_client_order_id(&EXCHANGE.create_client_id(None)));
+    }
+
+    fn maybe_apply_position_settings(&self, order: &base::Order, params: &base::PostOrderParams) {
+        let symbol = Self::symbol_to_xt(&order.symbol);
+        let position_side = Self::pos_side_to_xt(order.position_side).to_string();
+        let position_type = if params.is_cross {
+            "CROSSED"
+        } else {
+            "ISOLATED"
+        };
+
+        let _ = self
+            .authed_post_form::<XtResp<serde_json::Value>>(
+                "/future/user/v1/position/change-type",
+                vec![
+                    ("symbol".to_string(), symbol.clone()),
+                    ("positionSide".to_string(), position_side.clone()),
+                    ("positionType".to_string(), position_type.to_string()),
+                ],
+            )
+            .and_then(|r| {
+                r.into_result("change_position_type")
+                    .map(|_| serde_json::Value::Null)
+            });
+
+        let _ = self
+            .authed_post_form::<XtResp<serde_json::Value>>(
+                "/future/user/v1/position/adjust-leverage",
+                vec![
+                    ("symbol".to_string(), symbol),
+                    ("positionSide".to_string(), position_side),
+                    ("leverage".to_string(), params.leverage.to_string()),
+                ],
+            )
+            .and_then(|r| {
+                r.into_result("adjust_leverage")
+                    .map(|_| serde_json::Value::Null)
+            });
+    }
+
+    fn create_order_pairs(req: &CreateOrderReq) -> Vec<(String, String)> {
+        let mut pairs = Vec::<(String, String)>::with_capacity(10);
+        if let Some(id) = &req.client_order_id {
+            pairs.push(("clientOrderId".to_string(), id.clone()));
+        }
+        pairs.push(("symbol".to_string(), req.symbol.to_ascii_lowercase()));
+        pairs.push(("orderSide".to_string(), req.order_side.clone()));
+        pairs.push(("orderType".to_string(), req.order_type.clone()));
+        pairs.push(("origQty".to_string(), req.orig_qty.to_string()));
+        if let Some(price) = req.price {
+            pairs.push(("price".to_string(), price.to_string()));
+        }
+        if let Some(tif) = &req.time_in_force {
+            pairs.push(("timeInForce".to_string(), tif.clone()));
+        }
+        if let Some(tp) = req.trigger_profit_price {
+            pairs.push(("triggerProfitPrice".to_string(), tp.to_string()));
+        }
+        if let Some(sl) = req.trigger_stop_price {
+            pairs.push(("triggerStopPrice".to_string(), sl.to_string()));
+        }
+        pairs.push(("positionSide".to_string(), req.position_side.clone()));
+        pairs
+    }
+
+    // NOTE: XT `order/create` doesn't return `orderId`. We intentionally do NOT backfill it here via
+    // `order/list` to keep `post_order` minimal (caller can query later if needed).
+
     fn symbol_to_xt(symbol: &base::Symbol) -> String {
-        format!("{}_{}", symbol.base, symbol.quote).to_ascii_lowercase()
+        crate::swap::model::XtSymbol::new(symbol.clone()).to_xt_string()
     }
 
     fn symbol_from_xt(s: &str) -> base::Symbol {
-        let parts = s.split('_').collect::<Vec<_>>();
-        let base = parts.first().copied().unwrap_or("").to_ascii_uppercase();
-        let quote = parts.get(1).copied().unwrap_or("usdt").to_ascii_uppercase();
-        let quote = quote.parse().unwrap_or(base::QuoteCcy::Other);
-        base::Symbol { base, quote }
+        crate::swap::model::XtSymbol::from_str(s)
+            .map(|x| x.inner)
+            .unwrap_or_else(|_| base::Symbol::new(s))
     }
 
     fn tif_to_xt(tif: base::TimeInForce) -> &'static str {
@@ -185,6 +337,7 @@ impl XtSwapRest {
         }
     }
 
+    #[allow(dead_code)]
     fn trigger_price_type_to_xt(tp: base::TriggerPrice) -> &'static str {
         match tp {
             base::TriggerPrice::MarkPrice(_) => "MARK_PRICE",
@@ -244,11 +397,7 @@ impl XtSwapRest {
         out
     }
 
-    pub(crate) fn build_create_order_req(
-        order: &base::Order,
-        params: Option<&base::PostOrderParams>,
-        orig_qty: i64,
-    ) -> CreateOrderReq {
+    pub(crate) fn build_create_order_req(order: &base::Order, orig_qty: i64) -> CreateOrderReq {
         CreateOrderReq {
             client_order_id: order.custom_order_id.clone(),
             symbol: Self::symbol_to_xt(&order.symbol),
@@ -257,101 +406,30 @@ impl XtSwapRest {
             orig_qty,
             price: order.price,
             time_in_force: Some(Self::tif_to_xt(order.time_in_force).to_string()),
-            trigger_profit_price: params.and_then(|p| p.take_profit.as_ref().map(|x| x.trigger_price.price())),
-            trigger_stop_price: params.and_then(|p| p.stop_loss.as_ref().map(|x| x.trigger_price.price())),
+            // TP/SL not supported for now (keep open/close only).
+            trigger_profit_price: None,
+            trigger_stop_price: None,
             position_side: Self::pos_side_to_xt(order.position_side).to_string(),
         }
     }
 
-    pub(crate) fn build_update_order_req_for_tpsl(
-        order_id: &str,
-        price: Decimal,
-        orig_qty: i64,
-        order_time_in_force: base::TimeInForce,
-        params: &base::PostOrderParams,
-    ) -> Option<UpdateOrderReq> {
-        let mut update = UpdateOrderReq {
-            order_id: order_id.to_string(),
-            price,
-            orig_qty,
-            trigger_profit_price: params.take_profit.as_ref().map(|x| x.trigger_price.price()),
-            trigger_stop_price: params.stop_loss.as_ref().map(|x| x.trigger_price.price()),
-            trigger_price_type: params
-                .take_profit
-                .as_ref()
-                .map(|x| Self::trigger_price_type_to_xt(x.trigger_price).to_string())
-                .or_else(|| {
-                    params
-                        .stop_loss
-                        .as_ref()
-                        .map(|x| Self::trigger_price_type_to_xt(x.trigger_price).to_string())
-                }),
-            profit_delegate_order_type: None,
-            profit_delegate_time_in_force: None,
-            profit_delegate_price: None,
-            stop_delegate_order_type: None,
-            stop_delegate_time_in_force: None,
-            stop_delegate_price: None,
-        };
-
-        if let Some(tp) = &params.take_profit {
-            match tp.trigger_action {
-                base::TriggerAction::Market => {
-                    update.profit_delegate_order_type = Some("MARKET".to_string());
-                    update.profit_delegate_time_in_force =
-                        Some(Self::tif_to_xt(base::TimeInForce::IOC).to_string());
-                }
-                base::TriggerAction::Limit(p) => {
-                    update.profit_delegate_order_type = Some("LIMIT".to_string());
-                    update.profit_delegate_time_in_force =
-                        Some(Self::tif_to_xt(order_time_in_force).to_string());
-                    update.profit_delegate_price = Some(p);
-                }
-            }
-        }
-        if let Some(sl) = &params.stop_loss {
-            match sl.trigger_action {
-                base::TriggerAction::Market => {
-                    update.stop_delegate_order_type = Some("MARKET".to_string());
-                    update.stop_delegate_time_in_force =
-                        Some(Self::tif_to_xt(base::TimeInForce::IOC).to_string());
-                }
-                base::TriggerAction::Limit(p) => {
-                    update.stop_delegate_order_type = Some("LIMIT".to_string());
-                    update.stop_delegate_time_in_force =
-                        Some(Self::tif_to_xt(order_time_in_force).to_string());
-                    update.stop_delegate_price = Some(p);
-                }
-            }
-        }
-
-        if update.trigger_profit_price.is_some()
-            || update.trigger_stop_price.is_some()
-            || update.profit_delegate_order_type.is_some()
-            || update.stop_delegate_order_type.is_some()
-        {
-            Some(update)
-        } else {
-            None
-        }
-    }
+    // TP/SL update helpers removed for now.
 }
 
 impl ExchangeBase for XtSwapRest {}
 
 impl AccountBase for XtSwapRest {
     fn get_user_id(&self) -> Result<u64, Error> {
-        let resp: XtResp<serde_json::Value> = self.authed_get("/future/user/v1/account/info", &())?;
+        let resp: XtResp<serde_json::Value> =
+            self.authed_get("/future/user/v1/account/info", &())?;
         let v = resp.into_result("get_user_id")?;
-        let user_id = v
-            .get("userId")
-            .and_then(|x| x.as_u64())
-            .unwrap_or_default();
+        let user_id = v.get("userId").and_then(|x| x.as_u64()).unwrap_or_default();
         Ok(user_id)
     }
 
     fn get_account(&self) -> Result<base::Account, Error> {
-        let resp: XtResp<Vec<BalanceItem>> = self.authed_get("/future/user/v1/balance/list", &())?;
+        let resp: XtResp<Vec<BalanceItem>> =
+            self.authed_get("/future/user/v1/compat/balance/list", &())?;
         let items = resp.into_result("get_account")?;
         let mut acc = base::Account {
             exchange: EXCHANGE,
@@ -370,7 +448,8 @@ impl AccountBase for XtSwapRest {
     }
 
     fn get_positions(&self) -> Result<Vec<base::Position>, Error> {
-        let resp: XtResp<Vec<PositionItem>> = self.authed_get("/future/user/v1/position/list", &())?;
+        let resp: XtResp<Vec<PositionItem>> =
+            self.authed_get("/future/user/v1/position/list", &())?;
         let items = resp.into_result("get_positions")?;
         Ok(items
             .into_iter()
@@ -426,19 +505,40 @@ impl MarketBase for XtSwapRest {
             t: u64,
             #[serde(rename = "s")]
             s: String,
-            #[serde(rename = "c", deserialize_with = "common::serde_aux::de_from_num_or_str")]
+            #[serde(
+                rename = "c",
+                deserialize_with = "common::serde_aux::de_from_num_or_str"
+            )]
             c: Decimal,
-            #[serde(rename = "h", deserialize_with = "common::serde_aux::de_from_num_or_str")]
+            #[serde(
+                rename = "h",
+                deserialize_with = "common::serde_aux::de_from_num_or_str"
+            )]
             h: Decimal,
-            #[serde(rename = "l", deserialize_with = "common::serde_aux::de_from_num_or_str")]
+            #[serde(
+                rename = "l",
+                deserialize_with = "common::serde_aux::de_from_num_or_str"
+            )]
             l: Decimal,
-            #[serde(rename = "o", deserialize_with = "common::serde_aux::de_from_num_or_str")]
+            #[serde(
+                rename = "o",
+                deserialize_with = "common::serde_aux::de_from_num_or_str"
+            )]
             o: Decimal,
-            #[serde(rename = "a", deserialize_with = "common::serde_aux::de_from_num_or_str")]
+            #[serde(
+                rename = "a",
+                deserialize_with = "common::serde_aux::de_from_num_or_str"
+            )]
             a: Decimal,
-            #[serde(rename = "v", deserialize_with = "common::serde_aux::de_from_num_or_str")]
+            #[serde(
+                rename = "v",
+                deserialize_with = "common::serde_aux::de_from_num_or_str"
+            )]
             v: Decimal,
-            #[serde(rename = "r", deserialize_with = "common::serde_aux::de_from_num_or_str")]
+            #[serde(
+                rename = "r",
+                deserialize_with = "common::serde_aux::de_from_num_or_str"
+            )]
             r: Decimal,
         }
         let url = self.host.join("/future/market/v1/public/q/tickers")?;
@@ -473,19 +573,40 @@ impl MarketBase for XtSwapRest {
             t: u64,
             #[serde(rename = "s")]
             _s: String,
-            #[serde(rename = "c", deserialize_with = "common::serde_aux::de_from_num_or_str")]
+            #[serde(
+                rename = "c",
+                deserialize_with = "common::serde_aux::de_from_num_or_str"
+            )]
             c: Decimal,
-            #[serde(rename = "h", deserialize_with = "common::serde_aux::de_from_num_or_str")]
+            #[serde(
+                rename = "h",
+                deserialize_with = "common::serde_aux::de_from_num_or_str"
+            )]
             h: Decimal,
-            #[serde(rename = "l", deserialize_with = "common::serde_aux::de_from_num_or_str")]
+            #[serde(
+                rename = "l",
+                deserialize_with = "common::serde_aux::de_from_num_or_str"
+            )]
             l: Decimal,
-            #[serde(rename = "o", deserialize_with = "common::serde_aux::de_from_num_or_str")]
+            #[serde(
+                rename = "o",
+                deserialize_with = "common::serde_aux::de_from_num_or_str"
+            )]
             o: Decimal,
-            #[serde(rename = "a", deserialize_with = "common::serde_aux::de_from_num_or_str")]
+            #[serde(
+                rename = "a",
+                deserialize_with = "common::serde_aux::de_from_num_or_str"
+            )]
             a: Decimal,
-            #[serde(rename = "v", deserialize_with = "common::serde_aux::de_from_num_or_str")]
+            #[serde(
+                rename = "v",
+                deserialize_with = "common::serde_aux::de_from_num_or_str"
+            )]
             v: Decimal,
-            #[serde(rename = "r", deserialize_with = "common::serde_aux::de_from_num_or_str")]
+            #[serde(
+                rename = "r",
+                deserialize_with = "common::serde_aux::de_from_num_or_str"
+            )]
             r: Decimal,
         }
         let sym = Self::symbol_to_xt(&symbol);
@@ -524,20 +645,29 @@ impl MarketBase for XtSwapRest {
         let sym = Self::symbol_to_xt(&symbol);
         let level = depth.to_string();
         let url = self.host.join("/future/market/v1/public/q/depth")?;
-        let url = Url::parse_with_params(url.as_str(), &[("symbol", sym.as_str()), ("level", level.as_str())])?;
+        let url = Url::parse_with_params(
+            url.as_str(),
+            &[("symbol", sym.as_str()), ("level", level.as_str())],
+        )?;
         let req = self.client.get(url.as_str());
         let resp: XtResp<DepthResult> = base::rest::req_get_resp(req, "")?;
         let d = resp.into_result("get_order_book")?;
 
+        let prefix_mul = crate::swap::model::SWAP_SYMBOL_TO_PREFIX_MUL
+            .get(&symbol.base)
+            .copied()
+            .unwrap_or(1);
         let asks = d
             .asks
             .into_iter()
             .filter_map(|(p, q)| Some((p.parse().ok()?, q.parse().ok()?)))
+            .map(|(p, q)| (prefix_mul.price2base(p), prefix_mul.qty2base(q)))
             .collect::<Vec<_>>();
         let bids = d
             .bids
             .into_iter()
             .filter_map(|(p, q)| Some((p.parse().ok()?, q.parse().ok()?)))
+            .map(|(p, q)| (prefix_mul.price2base(p), prefix_mul.qty2base(q)))
             .collect::<Vec<_>>();
 
         Ok(base::OrderBook {
@@ -636,7 +766,10 @@ impl MarketBase for XtSwapRest {
     fn get_funding_by_symbol(&self, symbol: base::Symbol) -> Result<base::Funding, Error> {
         #[derive(serde::Deserialize)]
         struct FundingRate {
-            #[serde(rename = "fundingRate", deserialize_with = "common::serde_aux::de_from_num_or_str")]
+            #[serde(
+                rename = "fundingRate",
+                deserialize_with = "common::serde_aux::de_from_num_or_str"
+            )]
             funding_rate: Decimal,
             #[serde(rename = "nextCollectionTime")]
             next_collection_time: u64,
@@ -649,9 +782,10 @@ impl MarketBase for XtSwapRest {
         let req = self.client.get(url.as_str());
         let resp: XtResp<FundingRate> = base::rest::req_get_resp(req, "")?;
         let fr = resp.into_result("get_funding_by_symbol")?;
-        let next_funding_at = chrono::DateTime::from_timestamp_millis(fr.next_collection_time as i64)
-            .unwrap_or_else(|| chrono::Utc::now())
-            .naive_utc();
+        let next_funding_at =
+            chrono::DateTime::from_timestamp_millis(fr.next_collection_time as i64)
+                .unwrap_or_else(chrono::Utc::now)
+                .naive_utc();
         Ok(base::Funding {
             exchange: EXCHANGE,
             symbol,
@@ -665,7 +799,8 @@ impl MarketBase for XtSwapRest {
     fn get_fundings(&self) -> Result<Vec<base::Funding>, Error> {
         let url = self.host.join("/future/market/v1/public/q/funding-rates")?;
         let req = self.client.get(url.as_str());
-        let resp: XtResp<std::collections::BTreeMap<String, String>> = base::rest::req_get_resp(req, "")?;
+        let resp: XtResp<std::collections::BTreeMap<String, String>> =
+            base::rest::req_get_resp(req, "")?;
         let m = resp.into_result("get_fundings")?;
 
         let now = chrono::Utc::now().naive_utc();
@@ -703,7 +838,51 @@ impl MarketBase for XtSwapRest {
 }
 
 impl OrderBase for XtSwapRest {
-    fn get_order_by_id(&self, _symbol: base::Symbol, order_id: base::OrderId) -> Result<base::Order, Error> {
+    fn get_open_orders(&self) -> Result<Vec<base::Order>, Error> {
+        let resp: XtResp<Vec<OpenOrderItem>> =
+            self.authed_post_form("/future/trade/v1/order/list-open-order", vec![])?;
+        let items = resp.into_result("get_open_orders")?;
+        Ok(items
+            .into_iter()
+            .map(|it| {
+                let symbol = Self::symbol_from_xt(&it.symbol);
+                base::Order {
+                    exchange: EXCHANGE,
+                    symbol: symbol.clone(),
+                    side: if it.order_side == "BUY" {
+                        base::Side::Buy
+                    } else {
+                        base::Side::Sell
+                    },
+                    typ: if it.order_type == "LIMIT" {
+                        base::OrderType::Limit
+                    } else {
+                        base::OrderType::Market
+                    },
+                    time_in_force: match it.time_in_force.as_str() {
+                        "IOC" => base::TimeInForce::IOC,
+                        "FOK" => base::TimeInForce::FOK,
+                        "GTX" => base::TimeInForce::MakerOnly,
+                        _ => base::TimeInForce::GTC,
+                    },
+                    order_id: it.order_id,
+                    custom_order_id: it.client_order_id.filter(|s| !s.is_empty()),
+                    amount: it.orig_qty * crate::swap::model::contract_size_by_base(&symbol.base),
+                    filled_amount: it.executed_qty
+                        * crate::swap::model::contract_size_by_base(&symbol.base),
+                    avg_price: it.avg_price,
+                    price: Some(it.price),
+                    state: Self::order_state_from_xt(&it.state),
+                    ..Default::default()
+                }
+            })
+            .collect())
+    }
+    fn get_order_by_id(
+        &self,
+        _symbol: base::Symbol,
+        order_id: base::OrderId,
+    ) -> Result<base::Order, Error> {
         let resp: XtResp<OrderDetail> = self.authed_get(
             "/future/trade/v1/order/detail",
             &OrderDetailReq { order_id },
@@ -711,15 +890,29 @@ impl OrderBase for XtSwapRest {
         let item = resp.into_result("get_order_by_id")?;
 
         let symbol = base::Symbol {
-            base: item.symbol.split('_').next().unwrap_or("").to_ascii_uppercase(),
+            base: item
+                .symbol
+                .split('_')
+                .next()
+                .unwrap_or("")
+                .to_ascii_uppercase(),
             quote: base::QuoteCcy::USDT,
         };
+        let cs = crate::swap::model::contract_size_by_base(&symbol.base);
 
         Ok(base::Order {
             exchange: EXCHANGE,
             symbol,
-            side: if item.order_side == "BUY" { base::Side::Buy } else { base::Side::Sell },
-            typ: if item.order_type == "LIMIT" { base::OrderType::Limit } else { base::OrderType::Market },
+            side: if item.order_side == "BUY" {
+                base::Side::Buy
+            } else {
+                base::Side::Sell
+            },
+            typ: if item.order_type == "LIMIT" {
+                base::OrderType::Limit
+            } else {
+                base::OrderType::Market
+            },
             time_in_force: match item.time_in_force.as_str() {
                 "IOC" => base::TimeInForce::IOC,
                 "FOK" => base::TimeInForce::FOK,
@@ -727,9 +920,14 @@ impl OrderBase for XtSwapRest {
                 _ => base::TimeInForce::GTC,
             },
             order_id: item.order_id.to_string(),
-            custom_order_id: if item.client_order_id.is_empty() { None } else { Some(item.client_order_id) },
-            amount: Decimal::from(item.orig_qty),
-            filled_amount: Decimal::from(item.executed_qty),
+            custom_order_id: if item.client_order_id.is_empty() {
+                None
+            } else {
+                Some(item.client_order_id)
+            },
+            // XT returns contracts; convert back to qty.
+            amount: Decimal::from(item.orig_qty) * cs,
+            filled_amount: Decimal::from(item.executed_qty) * cs,
             avg_price: item.avg_price,
             price: Some(item.price),
             state: Self::order_state_from_xt(&item.state),
@@ -747,10 +945,19 @@ impl OrderBase for XtSwapRest {
         Ok(items
             .into_iter()
             .map(|it| base::Order {
+                // XT returns contracts; convert back to qty.
                 exchange: EXCHANGE,
                 symbol: symbol.clone(),
-                side: if it.order_side == "BUY" { base::Side::Buy } else { base::Side::Sell },
-                typ: if it.order_type == "LIMIT" { base::OrderType::Limit } else { base::OrderType::Market },
+                side: if it.order_side == "BUY" {
+                    base::Side::Buy
+                } else {
+                    base::Side::Sell
+                },
+                typ: if it.order_type == "LIMIT" {
+                    base::OrderType::Limit
+                } else {
+                    base::OrderType::Market
+                },
                 time_in_force: match it.time_in_force.as_str() {
                     "IOC" => base::TimeInForce::IOC,
                     "FOK" => base::TimeInForce::FOK,
@@ -758,9 +965,10 @@ impl OrderBase for XtSwapRest {
                     _ => base::TimeInForce::GTC,
                 },
                 order_id: it.order_id,
-                custom_order_id: if it.client_order_id.is_empty() { None } else { Some(it.client_order_id) },
-                amount: it.orig_qty,
-                filled_amount: it.executed_qty,
+                custom_order_id: it.client_order_id.filter(|s| !s.is_empty()),
+                amount: it.orig_qty * crate::swap::model::contract_size_by_base(&symbol.base),
+                filled_amount: it.executed_qty
+                    * crate::swap::model::contract_size_by_base(&symbol.base),
                 avg_price: it.avg_price,
                 price: Some(it.price),
                 state: Self::order_state_from_xt(&it.state),
@@ -770,7 +978,7 @@ impl OrderBase for XtSwapRest {
     }
 
     fn cancel_order(&self, _symbol: base::Symbol, order_id: base::OrderId) -> Result<(), Error> {
-        let resp: XtResp<String> = self.authed_post_form(
+        let resp: XtResp<serde_json::Value> = self.authed_post_form(
             "/future/trade/v1/order/cancel",
             vec![("orderId".to_string(), order_id.to_string())],
         )?;
@@ -782,15 +990,11 @@ impl OrderBase for XtSwapRest {
         if order.order_id.is_empty() {
             return Err(Error::new("xt amend_order requires order_id"));
         }
-        let price = order.price.ok_or_else(|| Error::new("xt amend_order requires price"))?;
-        let amt = order.amount;
-        let truncated = amt.trunc();
-        if truncated != amt {
-            return Err(Error::new("xt futures origQty must be integer (contracts)"));
-        }
-        let orig_qty = truncated
-            .to_i64()
-            .ok_or_else(|| Error::new("xt futures origQty overflow"))?;
+        let price = order
+            .price
+            .ok_or_else(|| Error::new("xt amend_order requires price"))?;
+        let orig_qty = crate::swap::model::qty_to_contracts_exact(&order.symbol.base, order.amount)
+            .map_err(|e| Error::new(&e.to_string()))?;
 
         let req = UpdateOrderReq {
             order_id: order.order_id.clone(),
@@ -807,177 +1011,40 @@ impl OrderBase for XtSwapRest {
             stop_delegate_price: None,
         };
         let body = serde_json::to_string(&req).map_err(|e| Error::new(&e.to_string()))?;
-        let resp: XtResp<serde_json::Value> = self.authed_post_json("/future/trade/v1/order/update", &body)?;
+        let resp: XtResp<serde_json::Value> =
+            self.authed_post_json("/future/trade/v1/order/update", &body)?;
         let _ = resp.into_result("amend_order")?;
         Ok(())
     }
 
-    fn post_order(&self, mut order: base::Order, _params: Option<base::PostOrderParams>) -> Result<base::Order, Error> {
+    fn post_order(
+        &self,
+        mut order: base::Order,
+        _params: Option<base::PostOrderParams>,
+    ) -> Result<base::Order, Error> {
         if order.exchange != EXCHANGE && order.exchange != base::Exchange::default() {
             // allow callers that didn't fill exchange yet
             order.exchange = EXCHANGE;
         }
 
-        // Apply leverage/margin mode if requested.
-        if let Some(params) = _params.clone() {
-            let symbol = Self::symbol_to_xt(&order.symbol);
-            let position_side = Self::pos_side_to_xt(order.position_side).to_string();
-            let position_type = if params.is_cross { "CROSSED" } else { "ISOLATED" };
-            let _ = self.authed_post_form::<XtResp<serde_json::Value>>(
-                "/future/user/v1/position/change-type",
-                vec![
-                    ("symbol".to_string(), symbol.clone()),
-                    ("positionSide".to_string(), position_side.clone()),
-                    ("positionType".to_string(), position_type.to_string()),
-                ],
-            )
-            .and_then(|r| r.into_result("change_position_type").map(|_| serde_json::Value::Null));
-
-            let _ = self.authed_post_form::<XtResp<serde_json::Value>>(
-                "/future/user/v1/position/adjust-leverage",
-                vec![
-                    ("symbol".to_string(), symbol),
-                    ("positionSide".to_string(), position_side),
-                    ("leverage".to_string(), params.leverage.to_string()),
-                ],
-            )
-            .and_then(|r| r.into_result("adjust_leverage").map(|_| serde_json::Value::Null));
+        if let Some(params) = _params.as_ref() {
+            self.maybe_apply_position_settings(&order, params);
         }
+        Self::ensure_client_order_id(&mut order);
 
-        if order.custom_order_id.is_none() {
-            order.custom_order_id = Some(EXCHANGE.create_client_id(None));
-        }
-
-        let orig_qty = {
-            let amt = order.amount;
-            let truncated = amt.trunc();
-            if truncated != amt {
-                return Err(Error::new("xt futures origQty must be integer (contracts)"));
-            }
-            truncated
-                .to_i64()
-                .ok_or_else(|| Error::new("xt futures origQty overflow"))?
-        };
+        let orig_qty = crate::swap::model::qty_to_contracts_exact(&order.symbol.base, order.amount)
+            .map_err(|e| Error::new(&e.to_string()))?;
 
         if order.typ == base::OrderType::Limit && order.price.is_none() {
             return Err(Error::new("xt futures limit order requires price"));
         }
 
-        let (trigger_profit_price, trigger_stop_price) = if let Some(params) = _params.clone() {
-            (
-                params.take_profit.as_ref().map(|x| x.trigger_price.price()),
-                params.stop_loss.as_ref().map(|x| x.trigger_price.price()),
-            )
-        } else {
-            (None, None)
-        };
-
-        let req = CreateOrderReq {
-            client_order_id: order.custom_order_id.clone(),
-            symbol: Self::symbol_to_xt(&order.symbol),
-            order_side: Self::side_to_xt(order.side).to_string(),
-            order_type: Self::order_type_to_xt(order.typ).to_string(),
-            orig_qty,
-            price: order.price,
-            time_in_force: Some(Self::tif_to_xt(order.time_in_force).to_string()),
-            trigger_profit_price,
-            trigger_stop_price,
-            position_side: Self::pos_side_to_xt(order.position_side).to_string(),
-        };
-
-        let body = serde_json::to_string(&req).map_err(|e| Error::new(&e.to_string()))?;
-        let resp: XtResp<serde_json::Value> = self.authed_post_json("/future/trade/v1/order/create", &body)?;
+        let req = Self::build_create_order_req(&order, orig_qty);
+        let pairs = Self::create_order_pairs(&req);
+        let resp: XtResp<serde_json::Value> =
+            self.authed_post_form("/future/trade/v1/order/create", pairs)?;
         let _ = resp.into_result("post_order")?;
 
-        // XT create order API does not return orderId; lookup by clientOrderId.
-        let client_order_id = order.custom_order_id.clone().unwrap();
-        for _ in 0..3 {
-            let list: XtResp<OrderListResp> = self.authed_get(
-                "/future/trade/v1/order/list",
-                &OrderListReq {
-                    client_order_id: Some(client_order_id.as_str()),
-                    symbol: Some(Self::symbol_to_xt(&order.symbol).as_str()),
-                    page: Some(1),
-                    size: Some(10),
-                },
-            )?;
-            let list = list.into_result("order_list")?;
-            if let Some(item) = list.items.iter().find(|x| x.client_order_id == client_order_id) {
-                order.order_id = item.order_id.to_string();
-                order.state = Self::order_state_from_xt(&item.state);
-                order.filled_amount = Decimal::from(item.executed_qty);
-                order.avg_price = item.avg_price;
-                order.price = if order.typ == base::OrderType::Limit {
-                    Some(item.price)
-                } else {
-                    order.price
-                };
-
-                // If caller requested advanced TP/SL delegate settings, apply via update endpoint (requires orderId).
-                if let Some(params) = _params.clone() {
-                    let mut update = UpdateOrderReq {
-                        order_id: order.order_id.clone(),
-                        price: order.price.unwrap_or(Decimal::ZERO),
-                        orig_qty,
-                        trigger_profit_price: params.take_profit.as_ref().map(|x| x.trigger_price.price()),
-                        trigger_stop_price: params.stop_loss.as_ref().map(|x| x.trigger_price.price()),
-                        trigger_price_type: params
-                            .take_profit
-                            .as_ref()
-                            .map(|x| Self::trigger_price_type_to_xt(x.trigger_price).to_string())
-                            .or_else(|| params.stop_loss.as_ref().map(|x| Self::trigger_price_type_to_xt(x.trigger_price).to_string())),
-                        profit_delegate_order_type: None,
-                        profit_delegate_time_in_force: None,
-                        profit_delegate_price: None,
-                        stop_delegate_order_type: None,
-                        stop_delegate_time_in_force: None,
-                        stop_delegate_price: None,
-                    };
-
-                    if let Some(tp) = &params.take_profit {
-                        match tp.trigger_action {
-                            base::TriggerAction::Market => {
-                                update.profit_delegate_order_type = Some("MARKET".to_string());
-                                update.profit_delegate_time_in_force = Some(Self::tif_to_xt(base::TimeInForce::IOC).to_string());
-                            }
-                            base::TriggerAction::Limit(p) => {
-                                update.profit_delegate_order_type = Some("LIMIT".to_string());
-                                update.profit_delegate_time_in_force = Some(Self::tif_to_xt(order.time_in_force).to_string());
-                                update.profit_delegate_price = Some(p);
-                            }
-                        }
-                    }
-                    if let Some(sl) = &params.stop_loss {
-                        match sl.trigger_action {
-                            base::TriggerAction::Market => {
-                                update.stop_delegate_order_type = Some("MARKET".to_string());
-                                update.stop_delegate_time_in_force = Some(Self::tif_to_xt(base::TimeInForce::IOC).to_string());
-                            }
-                            base::TriggerAction::Limit(p) => {
-                                update.stop_delegate_order_type = Some("LIMIT".to_string());
-                                update.stop_delegate_time_in_force = Some(Self::tif_to_xt(order.time_in_force).to_string());
-                                update.stop_delegate_price = Some(p);
-                            }
-                        }
-                    }
-
-                    if update.trigger_profit_price.is_some()
-                        || update.trigger_stop_price.is_some()
-                        || update.profit_delegate_order_type.is_some()
-                        || update.stop_delegate_order_type.is_some()
-                    {
-                        let body = serde_json::to_string(&update).map_err(|e| Error::new(&e.to_string()))?;
-                        let resp: XtResp<serde_json::Value> =
-                            self.authed_post_json("/future/trade/v1/order/update", &body)?;
-                        let _ = resp.into_result("post_order_update_tpsl")?;
-                    }
-                }
-                return Ok(order);
-            }
-            std::thread::sleep(std::time::Duration::from_millis(200));
-        }
-
-        // Fallback: return order with client id only (orderId unknown yet).
         Ok(order)
     }
 }
@@ -1006,23 +1073,36 @@ impl XtSwapAsyncRest {
             "validate-appkey={}&validate-timestamp={}",
             self.config.key, timestamp_ms
         );
-        let original = format!("{fixed_header}#{path}#{body}");
+        let original = if body.is_empty() {
+            format!("{fixed_header}#{path}")
+        } else {
+            format!("{fixed_header}#{path}#{body}")
+        };
         let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(self.config.secret.as_bytes())?;
         mac.update(original.as_bytes());
         let bytes = mac.finalize().into_bytes();
-        Ok(format!("{bytes:02x}"))
+        Ok(XtSwapRest::hex_lower(bytes.as_slice()))
     }
 
-    fn sign_query(&self, path: &str, query_string: &str, timestamp_ms: u64) -> Result<String, Error> {
+    fn sign_query(
+        &self,
+        path: &str,
+        query_string: &str,
+        timestamp_ms: u64,
+    ) -> Result<String, Error> {
         let fixed_header = format!(
             "validate-appkey={}&validate-timestamp={}",
             self.config.key, timestamp_ms
         );
-        let original = format!("{fixed_header}#{path}#{query_string}");
+        let original = if query_string.is_empty() {
+            format!("{fixed_header}#{path}")
+        } else {
+            format!("{fixed_header}#{path}#{query_string}")
+        };
         let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(self.config.secret.as_bytes())?;
         mac.update(original.as_bytes());
         let bytes = mac.finalize().into_bytes();
-        Ok(format!("{bytes:02x}"))
+        Ok(XtSwapRest::hex_lower(bytes.as_slice()))
     }
 
     async fn authed_get<T: serde::de::DeserializeOwned, P: serde::Serialize>(
@@ -1059,11 +1139,14 @@ impl XtSwapAsyncRest {
         let status = rsp.status();
         let bytes = rsp.bytes().await?;
         if !status.is_success() {
-            return Err(Error::new(std::str::from_utf8(&bytes).unwrap_or("xt http error")));
+            return Err(Error::new(
+                std::str::from_utf8(&bytes).unwrap_or("xt http error"),
+            ));
         }
         sonic_rs::from_slice(&bytes).map_err(|e| Error::new(&e.to_string()))
     }
 
+    #[allow(dead_code)]
     async fn authed_post_json<T: serde::de::DeserializeOwned>(
         &self,
         path: &'static str,
@@ -1085,11 +1168,46 @@ impl XtSwapAsyncRest {
         let status = rsp.status();
         let bytes = rsp.bytes().await?;
         if !status.is_success() {
-            return Err(Error::new(std::str::from_utf8(&bytes).unwrap_or("xt http error")));
+            return Err(Error::new(
+                std::str::from_utf8(&bytes).unwrap_or("xt http error"),
+            ));
         }
         sonic_rs::from_slice(&bytes).map_err(|e| Error::new(&e.to_string()))
     }
-
+    async fn req<T: serde::de::DeserializeOwned>(
+        &self,
+        method: base::rest::Method,
+        path: &'static str,
+        body: &str,
+        required_auth: bool,
+    ) -> Result<T, Error> {
+        let url = self.host.join(path)?;
+        let _method_dbg = format!("{method:?}");
+        let mut req = self.client.request(method, url);
+        if required_auth {
+            let ts = common::time_ms();
+            let sig = self.sign_body(path, body, ts)?;
+            req = req
+                .header("validate-appkey", &self.config.key)
+                .header("validate-timestamp", ts)
+                .header("validate-signature", sig)
+                .header("Content-Type", "application/json");
+        }
+        let req = if body.is_empty() {
+            req
+        } else {
+            req.body(body.to_string())
+        };
+        let rsp = req.send().await?;
+        let status = rsp.status();
+        let bytes = rsp.bytes().await?;
+        if !status.is_success() {
+            return Err(Error::new(
+                std::str::from_utf8(&bytes).unwrap_or("xt http error"),
+            ));
+        }
+        sonic_rs::from_slice(&bytes).map_err(|e| Error::new(&e.to_string()))
+    }
     async fn authed_post_form<T: serde::de::DeserializeOwned>(
         &self,
         path: &'static str,
@@ -1112,7 +1230,9 @@ impl XtSwapAsyncRest {
         let status = rsp.status();
         let bytes = rsp.bytes().await?;
         if !status.is_success() {
-            return Err(Error::new(std::str::from_utf8(&bytes).unwrap_or("xt http error")));
+            return Err(Error::new(
+                std::str::from_utf8(&bytes).unwrap_or("xt http error"),
+            ));
         }
         sonic_rs::from_slice(&bytes).map_err(|e| Error::new(&e.to_string()))
     }
@@ -1135,7 +1255,9 @@ impl base::rest::AsyncRest for XtSwapAsyncRest {
         let status = rsp.status();
         let bytes = rsp.bytes().await?;
         if !status.is_success() {
-            return Err(Error::new(std::str::from_utf8(&bytes).unwrap_or("xt http error")));
+            return Err(Error::new(
+                std::str::from_utf8(&bytes).unwrap_or("xt http error"),
+            ));
         }
         let resp: XtResp<Vec<TickerItem>> = sonic_rs::from_slice(&bytes)?;
         let items = resp.into_result("server_time")?;
@@ -1150,10 +1272,7 @@ impl base::rest::AsyncRest for XtSwapAsyncRest {
         let resp: XtResp<serde_json::Value> =
             self.authed_get("/future/user/v1/account/info", &()).await?;
         let v = resp.into_result("get_user_id")?;
-        let user_id = v
-            .get("userId")
-            .and_then(|x| x.as_u64())
-            .unwrap_or_default();
+        let user_id = v.get("userId").and_then(|x| x.as_u64()).unwrap_or_default();
         Ok(user_id)
     }
 
@@ -1180,8 +1299,9 @@ impl base::rest::AsyncRest for XtSwapAsyncRest {
     }
 
     async fn get_positions(&self) -> Result<Vec<base::Position>, Error> {
-        let resp: XtResp<Vec<PositionItem>> =
-            self.authed_get("/future/user/v1/position/list", &()).await?;
+        let resp: XtResp<Vec<PositionItem>> = self
+            .authed_get("/future/user/v1/position/list", &())
+            .await?;
         let items = resp.into_result("get_positions")?;
         Ok(items
             .into_iter()
@@ -1189,12 +1309,9 @@ impl base::rest::AsyncRest for XtSwapAsyncRest {
                 if p.position_size.is_zero() {
                     return None;
                 }
-                // symbol like btc_usdt
-                let parts = p.symbol.split('_').collect::<Vec<_>>();
-                let base = parts.first().copied().unwrap_or("").to_ascii_uppercase();
-                let quote = parts.get(1).copied().unwrap_or("usdt").to_ascii_uppercase();
-                let quote = quote.parse().unwrap_or(base::QuoteCcy::Other);
-                let symbol = base::Symbol { base, quote };
+                // XT returns position_size in contracts; convert to base-asset quantity.
+                let symbol = XtSwapRest::symbol_from_xt(&p.symbol);
+                let contract_size = crate::swap::model::contract_size_by_base(&symbol.base);
                 let position_side = if p.position_side == "LONG" {
                     base::PosSide::Long
                 } else {
@@ -1206,7 +1323,7 @@ impl base::rest::AsyncRest for XtSwapAsyncRest {
                     position_side,
                     leverage: p.leverage,
                     entry_price: p.entry_price,
-                    position_amt: p.position_size.abs(),
+                    position_amt: p.position_size.abs() * contract_size,
                     unrealized_profit: Decimal::ZERO,
                     isolated: p.position_type == "ISOLATED",
                     initial_margin: p.isolated_margin,
@@ -1224,50 +1341,52 @@ impl base::rest::AsyncRest for XtSwapAsyncRest {
         if order.exchange != EXCHANGE && order.exchange != base::Exchange::default() {
             order.exchange = EXCHANGE;
         }
-        if order.custom_order_id.is_none() {
-            order.custom_order_id = Some(EXCHANGE.create_client_id(None));
-        }
-
-        let amt = order.amount;
-        let truncated = amt.trunc();
-        if truncated != amt {
-            return Err(Error::new("xt futures origQty must be integer (contracts)"));
-        }
-        let orig_qty = truncated
-            .to_i64()
-            .ok_or_else(|| Error::new("xt futures origQty overflow"))?;
-
-        let req = CreateOrderReq {
-            client_order_id: order.custom_order_id.clone(),
-            symbol: XtSwapRest::symbol_to_xt(&order.symbol),
-            order_side: XtSwapRest::side_to_xt(order.side).to_string(),
-            order_type: XtSwapRest::order_type_to_xt(order.typ).to_string(),
-            orig_qty,
-            price: order.price,
-            time_in_force: Some(XtSwapRest::tif_to_xt(order.time_in_force).to_string()),
-            trigger_profit_price: _params.as_ref().and_then(|p| p.take_profit.as_ref().map(|x| x.trigger_price.price())),
-            trigger_stop_price: _params.as_ref().and_then(|p| p.stop_loss.as_ref().map(|x| x.trigger_price.price())),
-            position_side: XtSwapRest::pos_side_to_xt(order.position_side).to_string(),
-        };
-
-        let body = serde_json::to_string(&req).map_err(|e| Error::new(&e.to_string()))?;
-        let resp: XtResp<serde_json::Value> = self.authed_post_json("/future/trade/v1/order/create", &body).await?;
+        let order_request = XtOrderReq::new(order.clone());
+        let body = sonic_rs::to_string(&order_request).map_err(|e| Error::new(&e.to_string()))?;
+        let resp: XtResp<serde_json::Value> = self
+            .req(
+                base::rest::Method::POST,
+                "/future/trade/v1/order/create",
+                &body,
+                true,
+            )
+            .await?;
         let _ = resp.into_result("post_order")?;
+
         Ok(order)
     }
 
-    async fn get_order(&self, _symbol: base::Symbol, order_id: base::OrderId<'_>) -> Result<base::Order, Error> {
+    async fn get_order(
+        &self,
+        _symbol: base::Symbol,
+        order_id: base::OrderId<'_>,
+    ) -> Result<base::Order, Error> {
         let resp: XtResp<OrderDetail> = self
-            .authed_get("/future/trade/v1/order/detail", &OrderDetailReq { order_id })
+            .authed_get(
+                "/future/trade/v1/order/detail",
+                &OrderDetailReq { order_id },
+            )
             .await?;
         let item = resp.into_result("get_order")?;
         Ok(base::Order {
             exchange: EXCHANGE,
             symbol: base::Symbol::new(item.symbol.split('_').next().unwrap_or("BTC")),
-            side: if item.order_side == "BUY" { base::Side::Buy } else { base::Side::Sell },
-            typ: if item.order_type == "LIMIT" { base::OrderType::Limit } else { base::OrderType::Market },
+            side: if item.order_side == "BUY" {
+                base::Side::Buy
+            } else {
+                base::Side::Sell
+            },
+            typ: if item.order_type == "LIMIT" {
+                base::OrderType::Limit
+            } else {
+                base::OrderType::Market
+            },
             order_id: item.order_id.to_string(),
-            custom_order_id: if item.client_order_id.is_empty() { None } else { Some(item.client_order_id) },
+            custom_order_id: if item.client_order_id.is_empty() {
+                None
+            } else {
+                Some(item.client_order_id)
+            },
             amount: Decimal::from(item.orig_qty),
             filled_amount: Decimal::from(item.executed_qty),
             avg_price: item.avg_price,
@@ -1277,8 +1396,12 @@ impl base::rest::AsyncRest for XtSwapAsyncRest {
         })
     }
 
-    async fn cancel_order(&self, _symbol: base::Symbol, order_id: base::OrderId<'_>) -> Result<(), Error> {
-        let resp: XtResp<String> = self
+    async fn cancel_order(
+        &self,
+        _symbol: base::Symbol,
+        order_id: base::OrderId<'_>,
+    ) -> Result<(), Error> {
+        let resp: XtResp<serde_json::Value> = self
             .authed_post_form(
                 "/future/trade/v1/order/cancel",
                 vec![("orderId".to_string(), order_id.to_string())],
@@ -1332,10 +1455,18 @@ impl base::rest::AsyncRest for XtSwapAsyncRest {
             .map(|it| base::Order {
                 exchange: EXCHANGE,
                 symbol: base::Symbol::new(it.symbol.split('_').next().unwrap_or("BTC")),
-                side: if it.order_side == "BUY" { base::Side::Buy } else { base::Side::Sell },
-                typ: if it.order_type == "LIMIT" { base::OrderType::Limit } else { base::OrderType::Market },
+                side: if it.order_side == "BUY" {
+                    base::Side::Buy
+                } else {
+                    base::Side::Sell
+                },
+                typ: if it.order_type == "LIMIT" {
+                    base::OrderType::Limit
+                } else {
+                    base::OrderType::Market
+                },
                 order_id: it.order_id,
-                custom_order_id: if it.client_order_id.is_empty() { None } else { Some(it.client_order_id) },
+                custom_order_id: it.client_order_id.filter(|s| !s.is_empty()),
                 amount: it.orig_qty,
                 filled_amount: it.executed_qty,
                 avg_price: it.avg_price,
@@ -1346,4 +1477,3 @@ impl base::rest::AsyncRest for XtSwapAsyncRest {
             .collect())
     }
 }
-

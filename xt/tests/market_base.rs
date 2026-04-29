@@ -35,7 +35,13 @@ fn test_markets_from_symbol_list_json() {
     assert_eq!(markets.len(), 1);
     let m: &Market = &markets[0];
     assert_eq!(m.exchange, ex_core::Exchange::XtSwap);
-    assert_eq!(m.symbol, Symbol { base: "BTC".to_string(), quote: QuoteCcy::USDT });
+    assert_eq!(
+        m.symbol,
+        Symbol {
+            base: "BTC".to_string(),
+            quote: QuoteCcy::USDT
+        }
+    );
     assert_eq!(m.tick_size, Decimal::new(1, 1)); // 0.1
     assert_eq!(m.amount_size, Decimal::new(1, 0)); // quantityPrecision 0 => 1
     assert_eq!(m.min_qty, Decimal::new(1, 0));
@@ -44,7 +50,10 @@ fn test_markets_from_symbol_list_json() {
 
 #[test]
 fn test_book_ticker_from_depth_json() {
-    let symbol = Symbol { base: "BTC".to_string(), quote: QuoteCcy::USDT };
+    let symbol = Symbol {
+        base: "BTC".to_string(),
+        quote: QuoteCcy::USDT,
+    };
     let json = r#"{
       "returnCode":0,
       "msgInfo":"success",
@@ -67,7 +76,10 @@ fn test_book_ticker_from_depth_json() {
 
 #[test]
 fn test_funding_from_funding_rate_json() {
-    let symbol = Symbol { base: "BTC".to_string(), quote: QuoteCcy::USDT };
+    let symbol = Symbol {
+        base: "BTC".to_string(),
+        quote: QuoteCcy::USDT,
+    };
     let json = r#"{
       "returnCode":0,
       "msgInfo":"success",

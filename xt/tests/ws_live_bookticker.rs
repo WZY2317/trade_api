@@ -1,5 +1,5 @@
-use exchanges::NewAsyncWs;
 use ex_core::{BookTicker, ExConfig, Exchange, Symbol};
+use exchanges::NewAsyncWs;
 use std::time::Duration;
 use tokio::sync::mpsc;
 
@@ -61,4 +61,3 @@ async fn test_xt_public_ws_bookticker_live_print() {
     tokio::time::sleep(Duration::from_secs(run_secs())).await;
     h.abort();
 }
-
