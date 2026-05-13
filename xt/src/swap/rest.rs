@@ -454,6 +454,13 @@ impl AccountBase for XtSwapRest {
         let resp: XtResp<Vec<PositionItem>> =
             self.authed_get("/future/user/v1/position/list", &())?;
         let items = resp.into_result("get_positions")?;
+
+        // 拉取行情 ticker 用于计算未实现盈亏（XT position/list 不返回 markPrice）
+        let tickers: rustc_hash::FxHashMap<base::Symbol, Decimal> = self
+            .get_tickers()
+            .map(|ts| ts.into_iter().map(|t| (t.symbol, t.last_price)).collect())
+            .unwrap_or_default();
+
         Ok(items
             .into_iter()
             .filter_map(|p| {
@@ -466,15 +473,24 @@ impl AccountBase for XtSwapRest {
                 } else {
                     base::PosSide::Short
                 };
+
+                let pos_amt = p.position_size.abs();
+                let mark_price = tickers.get(&symbol).copied().unwrap_or(Decimal::ZERO);
+                let unrealized_profit = if p.position_side == "LONG" {
+                    (mark_price - p.entry_price) * pos_amt
+                } else {
+                    (p.entry_price - mark_price) * pos_amt
+                };
+
                 Some(base::Position {
                     exchange: EXCHANGE,
                     symbol,
                     position_side,
                     leverage: p.leverage,
                     entry_price: p.entry_price,
-                    position_amt: p.position_size.abs(),
-                    unrealized_profit: p.unrealized_profit,
-                    mark_price: p.mark_price,
+                    position_amt: pos_amt,
+                    unrealized_profit,
+                    mark_price,
                     liq_price: if p.liquidation_price.is_zero() {
                         None
                     } else {
@@ -1418,7 +1434,7 @@ impl base::rest::AsyncRest for XtSwapAsyncRest {
 
     async fn get_account(&self) -> Result<base::Account, Error> {
         let resp: XtResp<Vec<BalanceItem>> =
-            self.authed_get("/future/user/v1/balance/list", &()).await?;
+            self.authed_get("/future/user/v1/compat/balance/list", &()).await?;
         let items = resp.into_result("get_account")?;
         let mut acc = base::Account {
             exchange: EXCHANGE,
@@ -1427,13 +1443,11 @@ impl base::rest::AsyncRest for XtSwapAsyncRest {
         for it in items {
             if it.coin.eq_ignore_ascii_case(base::USDT) {
                 acc.balance = it.wallet_balance;
-                acc.available_balance = it.available_balance;
-                acc.frozen_balance = it.open_order_margin_frozen + it.isolated_margin;
-                acc.margin_balance = it.wallet_balance;
-                acc.max_withdraw = it.available_balance;
+                acc.available_balance = it.amount;  // amount = 净资产余额
+                acc.frozen_balance = it.open_order_margin_frozen + it.isolated_margin + it.crossed_margin;
+                acc.margin_balance = it.total_amount;  // totalAmount = 保证金余额
+                acc.max_withdraw = it.amount;
                 acc.unrealized_pnl = it.not_profit;
-            } else {
-                // futures account might have other coins; keep minimal.
             }
         }
         Ok(acc)

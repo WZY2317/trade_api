@@ -300,7 +300,7 @@ pub(crate) struct XtResp<T> {
     #[serde(rename = "msgInfo", default)]
     pub msg_info: String,
     pub result: T,
-    #[serde(rename = "returnCode")]
+    #[serde(rename = "returnCode", default)]
     pub return_code: i32,
 }
 
@@ -532,9 +532,20 @@ pub(crate) struct UpdateOrderReq {
 pub(crate) struct BalanceItem {
     pub coin: String,
     pub wallet_balance: rust_decimal::Decimal,
+    #[serde(default)]
     pub available_balance: rust_decimal::Decimal,
+    #[serde(default)]
     pub open_order_margin_frozen: rust_decimal::Decimal,
+    #[serde(default)]
     pub isolated_margin: rust_decimal::Decimal,
+    #[serde(default)]
+    pub crossed_margin: rust_decimal::Decimal,
+    #[serde(default)]
+    pub amount: rust_decimal::Decimal,
+    #[serde(default)]
+    pub total_amount: rust_decimal::Decimal,
+    #[serde(default)]
+    pub profit: rust_decimal::Decimal,
     #[serde(default)]
     pub not_profit: rust_decimal::Decimal,
 }
