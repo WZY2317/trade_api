@@ -550,6 +550,12 @@ pub(crate) struct PositionItem {
     pub position_size: rust_decimal::Decimal,
     pub realized_profit: rust_decimal::Decimal,
     pub isolated_margin: rust_decimal::Decimal,
+    #[serde(default)]
+    pub mark_price: rust_decimal::Decimal,
+    #[serde(default)]
+    pub unrealized_profit: rust_decimal::Decimal,
+    #[serde(default)]
+    pub liquidation_price: rust_decimal::Decimal,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

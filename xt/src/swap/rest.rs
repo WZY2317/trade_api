@@ -473,7 +473,13 @@ impl AccountBase for XtSwapRest {
                     leverage: p.leverage,
                     entry_price: p.entry_price,
                     position_amt: p.position_size.abs(),
-                    unrealized_profit: Decimal::ZERO,
+                    unrealized_profit: p.unrealized_profit,
+                    mark_price: p.mark_price,
+                    liq_price: if p.liquidation_price.is_zero() {
+                        None
+                    } else {
+                        Some(p.liquidation_price)
+                    },
                     isolated: p.position_type == "ISOLATED",
                     initial_margin: p.isolated_margin,
                     ..Default::default()
