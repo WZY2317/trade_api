@@ -1431,6 +1431,7 @@ impl base::rest::AsyncRest for XtSwapAsyncRest {
                 acc.frozen_balance = it.open_order_margin_frozen + it.isolated_margin;
                 acc.margin_balance = it.wallet_balance;
                 acc.max_withdraw = it.available_balance;
+                acc.unrealized_pnl = it.not_profit;
             } else {
                 // futures account might have other coins; keep minimal.
             }
