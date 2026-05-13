@@ -17,7 +17,10 @@ use rust_decimal_macros as _;
 #[cfg(test)]
 use tokio as _;
 
-// `xt/tests/*` 集成测试会用到 `exchanges`，这里声明以通过 `unused_crate_dependencies`。
 #[cfg(test)]
 use exchanges as _;
+
+#[allow(unused_imports)]
+use log as _;
+
 use tokio as _;

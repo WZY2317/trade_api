@@ -23,6 +23,6 @@ mod impl_marketbase_for_rest {
 pub(super) mod prelude {
     pub use crate::base::*;
     pub use common::Error;
-    pub use ws_tool::http::Uri;
+    pub use http::Uri;
     pub use rust_decimal::Decimal;
 }

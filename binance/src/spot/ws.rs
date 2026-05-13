@@ -13,7 +13,7 @@ impl AsyncWs for BnSpotAsyncWs {
     fn exchange(&self) -> Exchange {
         EXCHANGE
     }
-    fn ws_uri(&self) -> ws_tool::http::Uri {
+    fn ws_uri(&self) -> http::Uri {
         self.ws_url()
     }
     async fn subscribe(

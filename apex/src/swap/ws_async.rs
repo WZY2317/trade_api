@@ -180,7 +180,7 @@ mod tests {
         let mut apex = ApexSwapWsAsync::new(&ExConfig::default());
 
         let url = consts::APEX_WS_PUBLIC_END_POINT
-            .parse::<ws_tool::http::Uri>()
+            .parse::<http::Uri>()
             .unwrap();
 
         let rt = Runtime::new().unwrap();
@@ -223,7 +223,7 @@ mod tests {
         let mut apex = ApexSwapWsAsync::new(&config);
 
         let url = consts::APEX_WS_PRIVATE_END_POINT
-            .parse::<ws_tool::http::Uri>()
+            .parse::<http::Uri>()
             .unwrap();
 
         let rt = Runtime::new().unwrap();

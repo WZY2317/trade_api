@@ -12,7 +12,7 @@ use serde::de::DeserializeOwned;
 use tokio::sync::mpsc::Receiver;
 use tokio::sync::oneshot;
 use ws_tool::frame::OpCode;
-use ws_tool::http::Uri;
+use http::Uri;
 
 pub use ex_core::ws::*;
 
@@ -61,8 +61,10 @@ impl NewWs for Exchange {
 }
 
 async fn reconnect(uri: &Uri, proxy: Option<&str>) -> (WsRead, WsWrite) {
+    // XT 连接不启用 deflate: 压缩导致 text "ping" RSV1=true, 服务端无法识别
+    let enable_deflate = !uri.to_string().contains("xt.com");
     loop {
-        match ws_connect_async(uri, proxy).await {
+        match ws_connect_async_with_deflate(uri, proxy, enable_deflate).await {
             Ok(x) => {
                 log::info!("{uri} connected");
                 return x;
@@ -166,6 +168,7 @@ pub async fn xt_ws_dispatch(
 
                 if has_public {
                     let market_sub = Subscribe {
+                        ws_connection_change_cb: sub.ws_connection_change_cb.take(),
                         book_ticker_cb: std::mem::take(&mut sub.book_ticker_cb),
                         depth_cb: std::mem::take(&mut sub.depth_cb),
                         funding_rate_cb: std::mem::take(&mut sub.funding_rate_cb),
@@ -179,7 +182,7 @@ pub async fn xt_ws_dispatch(
                     market_tx.send(WsOperate::Subscribe(market_sub)).await?;
                 }
 
-                if has_private || (!has_public && sub.ws_connection_change_cb.is_some()) {
+                if has_private {
                     let user_sub = Subscribe {
                         ws_connection_change_cb: sub.ws_connection_change_cb.take(),
                         order_update_cb: std::mem::take(&mut sub.order_update_cb),
@@ -192,7 +195,10 @@ pub async fn xt_ws_dispatch(
                         ..Default::default()
                     };
                     user_tx.send(WsOperate::Subscribe(user_sub)).await?;
-                } else if sub.ws_connection_change_cb.is_some() {
+                }
+
+                if sub.ws_connection_change_cb.is_some() {
+                    // 仅 ws_connection_change_cb 而无实际订阅时，放到 market 通道
                     let market_sub = Subscribe {
                         ws_connection_change_cb: sub.ws_connection_change_cb.take(),
                         symbols: sub.symbols.clone(),
@@ -269,7 +275,7 @@ async fn async_ws_state_main_loop(
             if let Some(cb) = &mut connection_cb {
                 cb(WebsocketEvent::Disconnected(state.exchange()));
             }
-
+            
             uri = state.ws_uri();
             (r, w) = reconnect(&uri, conf.proxy.as_deref()).await;
 
@@ -352,7 +358,7 @@ async fn async_ws_state_main_loop(
                 let (h, msg) = match msg {
                     Ok(x) => x,
                     Err(err) => {
-                        error!("{err}");
+                        warn!("{err}");
                         last_disconnect_reason = format!("ws_receive_failed: {err}");
                         disconnected = true;
                         continue;
@@ -376,6 +382,7 @@ async fn async_ws_state_main_loop(
                         continue;
                     }
                     OpCode::Pong => {
+                        log::debug!("ws receive pong");
                         continue;
                     }
                     code => {

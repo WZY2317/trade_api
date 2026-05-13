@@ -43,5 +43,6 @@ toml = { version = "0.8.2", default-features = false, features = ["parse"] }
 ureq.workspace = true
 url.workspace = true
 ws-tool.workspace = true
+http.workspace = true
 [lints]
 workspace = true

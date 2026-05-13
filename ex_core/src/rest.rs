@@ -603,7 +603,7 @@ impl Default for PostOrderParams {
             forbid_cookie: false,
             is_dual_side: false,
             is_cross: true,
-            leverage: 1,
+            leverage: 10,
             price_match: None,
             take_profit: None,
             stop_loss: None,

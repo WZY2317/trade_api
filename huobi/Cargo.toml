@@ -29,6 +29,7 @@ tokio = "1"
 ureq.workspace = true
 url.workspace = true
 ws-tool.workspace = true
+http.workspace = true
 
 [lints]
 workspace = true

@@ -12,7 +12,8 @@ use tokio::net::TcpStream;
 use tokio::sync::oneshot;
 use tokio_rustls::client::TlsStream;
 use ws_tool::codec::{AsyncDeflateCodec, AsyncDeflateRecv, AsyncDeflateSend, DeflateCodec};
-use ws_tool::{frame::OpCode, http::Uri};
+use ws_tool::{frame::OpCode};
+use http::Uri;
 
 pub type OnBookTicker = Box<dyn FnMut(BookTicker) + Send + Sync>;
 pub type OnOrder = Box<dyn FnMut(Order) + Send + Sync>;
@@ -270,6 +271,10 @@ impl WsWrite {
 pub trait AsyncWs {
     fn exchange(&self) -> Exchange;
     fn ws_uri(&self) -> Uri;
+    /// XT: 返回 false — pmdce 压缩导致 text "ping" 帧 RSV1=true, 服务端无法识别
+    fn enable_deflate(&self) -> bool {
+        true
+    }
     /// 注意取消订阅的时候，要取消的频道callback也要传入Some
     /// 交易所实现不会检查重复订阅和取消订阅不存在频道等非法请求，需策略自身保证订阅取消订阅的一致性
     async fn subscribe(
@@ -329,7 +334,35 @@ pub fn ws_extension_header() -> String {
     .ext_string()
 }
 
-pub fn ws_connect(url: &ws_tool::http::Uri) -> Result<WsSyncStream, common::Error> {
+/// 修复版 check_fn: ws-tool 的 AsyncDeflateCodec::check_fn 内部 is_server=true
+/// 导致客户端帧不 mask。此版本明确传 is_server=false，确保 mask_send_frame=true。
+pub fn xt_check_fn<S>(key: String, resp: http::Response<()>, stream: S) 
+    -> Result<AsyncDeflateCodec<S>, ws_tool::errors::WsError>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    use ws_tool::codec::{FrameConfig, PMDConfig};
+    use ws_tool::protocol::standard_handshake_resp_check;
+
+    standard_handshake_resp_check(key.as_bytes(), &resp)?;
+
+    // 解析服务端是否支持 deflate
+    let mut pmd = None;
+    for (k, v) in resp.headers() {
+        if k.as_str().to_lowercase() == "sec-websocket-extensions" {
+            if let Ok(s) = v.to_str() {
+                if let Ok(mut confs) = PMDConfig::parse_str(s) {
+                    pmd = confs.pop();
+                }
+            }
+        }
+    }
+
+    // ✅ is_server = false → mask_send_frame = true (客户端必须 mask)
+    Ok(AsyncDeflateCodec::new(stream, FrameConfig::default(), pmd, false))
+}
+
+pub fn ws_connect(url: &http::Uri) -> Result<WsSyncStream, common::Error> {
     common::init_rustls();
     let host = url.host().unwrap();
     let schema = url.scheme_str().unwrap();
@@ -343,13 +376,7 @@ pub fn ws_connect(url: &ws_tool::http::Uri) -> Result<WsSyncStream, common::Erro
         unreachable!()
     };
 
-    let stream = if let Ok(proxy) = std::env::var("all_proxy") {
-        assert!(!proxy.ends_with('/'));
-        let sock_addr = proxy
-            .trim_start_matches("socks5://")
-            .trim_start_matches("http://");
-        socks::Socks5Stream::connect(sock_addr, (host, port))?.into_inner()
-    } else if let Some(local_addr) = get_next_local_addr() {
+    let stream = if let Some(local_addr) = get_next_local_addr() {
         // 使用本地地址
         let local_socket = SocketAddr::V4(std::net::SocketAddrV4::new(local_addr, 0));
 
@@ -412,8 +439,16 @@ pub fn ws_connect(url: &ws_tool::http::Uri) -> Result<WsSyncStream, common::Erro
 }
 
 pub async fn ws_connect_async(
-    url: &ws_tool::http::Uri,
+    url: &http::Uri,
     proxy: Option<&str>,
+) -> Result<(WsRead, WsWrite), common::Error> {
+    ws_connect_async_with_deflate(url, proxy, true).await
+}
+
+pub async fn ws_connect_async_with_deflate(
+    url: &http::Uri,
+    proxy: Option<&str>,
+    enable_deflate: bool,
 ) -> Result<(WsRead, WsWrite), common::Error> {
     common::init_rustls();
     let host = url.host().unwrap();
@@ -477,7 +512,9 @@ pub async fn ws_connect_async(
     if is_tls {
         let stream = ws_tool::connector::async_wrap_rustls(stream, host, Vec::new()).await?;
         let mut builder = ws_tool::ClientBuilder::new();
-        builder = builder.extension(ws_extension_header());
+        if enable_deflate {
+            builder = builder.extension(ws_extension_header());
+        }
         let stream = builder
             .async_with_stream(url.clone(), stream, AsyncDeflateCodec::check_fn)
             .await?;
@@ -485,7 +522,9 @@ pub async fn ws_connect_async(
         Ok((WsRead::Tls(r), WsWrite::Tls(w)))
     } else {
         let mut builder = ws_tool::ClientBuilder::new();
-        builder = builder.extension(ws_extension_header());
+        if enable_deflate {
+            builder = builder.extension(ws_extension_header());
+        }
         let stream = builder
             .async_with_stream(url.clone(), stream, AsyncDeflateCodec::check_fn)
             .await?;

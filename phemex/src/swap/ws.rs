@@ -50,11 +50,11 @@ impl SubscribeParams {
 pub struct PhemexSwapWs {
     // subscribes: WsReq,
     callbacks: Callbacks,
-    url: ws_tool::http::Uri,
+    url: http::Uri,
     config: ExConfig,
 }
 
-fn phemex_ws_uri(conf: &ExConfig) -> ws_tool::http::Uri {
+fn phemex_ws_uri(conf: &ExConfig) -> http::Uri {
     let uri = match (conf.is_testnet, conf.is_vip) {
         (true, Some(false)) => "wss://testnet-api.phemex.com/ws",
         (false, Some(false)) => "wss://ws.phemex.com",
@@ -104,7 +104,7 @@ impl AsyncWs for PhemexAsyncWs {
     fn exchange(&self) -> Exchange {
         self.inst_type.exchange()
     }
-    fn ws_uri(&self) -> ws_tool::http::Uri {
+    fn ws_uri(&self) -> http::Uri {
         phemex_ws_uri(&self.config)
     }
     async fn subscribe(

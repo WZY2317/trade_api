@@ -234,7 +234,7 @@ async fn test_depth_level20() {
 #[tokio::test]
 #[ignore = "hits live Binance futures websocket"]
 async fn test_bookticker() {
-    let uri: ws_tool::http::Uri = "wss://fstream.binance.com/public/stream".parse().unwrap();
+    let uri: http::Uri = "wss://fstream.binance.com/public/stream".parse().unwrap();
     let sub_req = r#"{"method":"SUBSCRIBE","params":["btcusdt@bookTicker"],"id":1}"#;
 
     for _ in 0..8 {

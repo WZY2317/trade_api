@@ -46,7 +46,7 @@ impl Default for BitgetSwapWs {
     }
 }
 
-pub fn ws_uri(config: &ExConfig, use_private: bool) -> ws_tool::http::Uri {
+pub fn ws_uri(config: &ExConfig, use_private: bool) -> http::Uri {
     let kind = if use_private {
         BgWsKind::Private
     } else {
@@ -1523,7 +1523,7 @@ impl AsyncWs for BgSwapAsyncWs {
         EXCHANGE
     }
 
-    fn ws_uri(&self) -> ws_tool::http::Uri {
+    fn ws_uri(&self) -> http::Uri {
         if self.config.is_unified {
             return ws_uri(&self.config, matches!(self.ws_kind, BgWsKind::Private));
         }

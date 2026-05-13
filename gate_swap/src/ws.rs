@@ -9,7 +9,8 @@ use rustc_hash::FxHashMap;
 use sha2::Sha512;
 use sonic_rs::from_str;
 use std::fmt::Debug;
-use ws_tool::{frame::OpCode, http::Uri};
+use ws_tool::frame::OpCode;
+use http::Uri;
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
 pub enum Channel {
@@ -222,7 +223,7 @@ pub struct GateSwapWs {
     subscribes: Vec<(Channel, Vec<String>)>,
     callbacks: Callbacks,
     rest: GateSwapRest,
-    url: ws_tool::http::Uri,
+    url: http::Uri,
 
     /// orders cache
     order_cache: FxHashMap<u64, GateOrder>,

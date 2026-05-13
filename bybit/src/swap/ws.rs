@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use exchanges::base::*;
 use rustc_hash::FxHashMap;
-use ws_tool::http::Uri;
+use http::Uri;
 
 use super::model::{
     BybitOrder, BybitSymbol, DepthResp, OrderBookManager, Topic, WsBeginResp, WsEvent,

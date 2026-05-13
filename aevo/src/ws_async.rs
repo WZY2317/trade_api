@@ -5,7 +5,8 @@ use crate::{
     ws::{WsReq, WsRsp},
 };
 use ex_core::{AsyncWs, BooktickerCallback, Exchange, Subscribe, WsRead, WsWrite};
-use ws_tool::{frame::OpCode, http::Uri};
+use ws_tool::frame::OpCode;
+use http::Uri;
 
 pub struct AevoWsAsync {
     id: u64,
@@ -174,7 +175,7 @@ mod tests {
         let mut aevo = AevoWsAsync::new(&config);
 
         let url = consts::AEVO_WS_END_POINT
-            .parse::<ws_tool::http::Uri>()
+            .parse::<http::Uri>()
             .unwrap();
 
         let rt = Runtime::new().unwrap();

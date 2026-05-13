@@ -32,6 +32,7 @@ toml.workspace = true
 ureq.workspace = true
 url.workspace = true
 ws-tool.workspace = true
+http.workspace = true
 
 tokio = { version = "1", features = ["full"] }
 tokio-rustls = "0.26"

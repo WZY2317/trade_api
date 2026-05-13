@@ -26,6 +26,7 @@ sonic-rs.workspace = true
 ureq.workspace = true
 url.workspace = true
 ws-tool.workspace = true
+http.workspace = true
 
 [lints]
 workspace = true

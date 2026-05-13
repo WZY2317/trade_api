@@ -11,7 +11,8 @@ use std::sync::mpsc::SyncSender;
 use std::sync::Arc;
 use std::thread;
 use std::thread::sleep;
-use ws_tool::{frame::OpCode, http::Uri};
+use ws_tool::frame::OpCode;
+use http::Uri;
 
 use crate::swap::model::{AuthReq, AuthRsp, PriSubscribe, PubSubRsp, PubSubscribe, WsBboRsp};
 use crate::swap::rest::EXCHANGE;

@@ -43,6 +43,7 @@ tokio = { version = "1", features = [
 ureq.workspace = true
 url.workspace = true
 ws-tool.workspace = true
+http.workspace = true
 
 [dev-dependencies]
 libc.workspace = true

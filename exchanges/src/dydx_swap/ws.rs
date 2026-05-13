@@ -6,7 +6,7 @@ use ws_tool::frame::OpCode;
 pub struct DydxSwapWs {
     subscribes: Vec<WsSubscribeReq>,
     callbacks: Callbacks,
-    url: ws_tool::http::Uri,
+    url: http::Uri,
     // config: ExConfig,
 
     // order_book: FxHashMap<DydxSymbol, OrderBook>

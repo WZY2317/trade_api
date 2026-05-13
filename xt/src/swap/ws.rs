@@ -11,7 +11,7 @@ use std::collections::VecDeque;
 use std::str::FromStr;
 use url::Url;
 use ws_tool::frame::OpCode;
-use ws_tool::http::Uri;
+use http::Uri;
 
 const WS_MARKET: &str = "wss://fstream.xt.com/ws/market";
 const WS_USER: &str = "wss://fstream.xt.com/ws/user";
@@ -87,7 +87,7 @@ struct XtDepthUpdate {
     t: u64,
 }
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, Debug)]
 struct XtWsEnvelope<T> {
     topic: String,
     event: String,
@@ -204,6 +204,8 @@ pub struct XtSwapAsyncWs {
     config: base::ExConfig,
     listen_key: String,
     listen_key_created_at_s: u64,
+    /// 收到服务端 "ping" 后需要回复 "pong"
+    pending_pong: bool,
 }
 
 impl XtSwapAsyncWs {
@@ -221,6 +223,7 @@ impl XtSwapAsyncWs {
             config: conf,
             listen_key: String::new(),
             listen_key_created_at_s: 0,
+            pending_pong: false,
         }
     }
 
@@ -332,7 +335,7 @@ impl XtSwapAsyncWs {
                     out.push(format!("depth_update@{sym},100ms"));
                 } else {
                     let lv = parse_levels(level);
-                    out.push(format!("depth@{sym},{lv},1000ms"));
+                    out.push(format!("depth@{sym},{lv},100ms"));
                 }
             }
         }
@@ -341,7 +344,7 @@ impl XtSwapAsyncWs {
             // Use 5-level depth and take best bid/ask.
             for s in &sub.symbols {
                 let sym = to_xt_symbol(s);
-                out.push(format!("depth@{sym},5,1000ms"));
+                out.push(format!("depth@{sym},5,100ms"));
             }
         }
         out
@@ -478,6 +481,17 @@ impl AsyncWs for XtSwapAsyncWs {
     }
 
     async fn on_msg(&mut self, msg: &[u8]) -> Result<Option<u64>, Error> {
+        // XT 的应用层 ping/pong 是纯文本 "ping" / "pong"
+        if msg == b"pong" {
+            log::debug!("xt ws pong: kind={:?}", self.ws_kind);
+            return Ok(Some(common::time()));
+        }
+        if msg == b"ping" {
+            log::debug!("xt ws ping received, will reply pong: kind={:?}", self.ws_kind);
+            self.pending_pong = true;
+            return Ok(Some(common::time()));
+        }
+
         // Many messages are JSON; ignore non-JSON.
         if msg.is_empty() || (msg[0] != b'{' && msg[0] != b'[') {
             return Ok(None);
@@ -640,20 +654,23 @@ impl AsyncWs for XtSwapAsyncWs {
     }
 
     fn ping_interval_second(&self) -> u64 {
-        match self.ws_kind {
-            XtWsKind::Market => 30,
-            XtWsKind::User => 20,
-        }
+        // XT 约 40-60s 断线，10s 间隔确保断线前多次 ping/pong
+        20
+    }
+
+    fn need_reset_ping_on_msg(&self) -> bool {
+        false
     }
 
     async fn ping(&mut self, w: &mut WsWrite) -> Result<(), Error> {
-        if self.ws_kind == XtWsKind::User {
-            w.send(OpCode::Text, b"ping").await?;
-            Ok(())
-        } else {
-            w.send(OpCode::Ping, b"").await?;
-            Ok(())
+        if self.pending_pong {
+            w.send(OpCode::Text, b"pong").await?;
+            self.pending_pong = false;
         }
+        // 发 text "ping": 依赖 reconnect() 中 xt.com 检测 → enable_deflate=false
+        // 无 deflate 时 text "ping" 不会被压缩 (RSV1=0), XT 正常回复 text "pong"
+        w.send(OpCode::Text, b"ping").await?;
+        Ok(())
     }
 
     fn take_prev_subscribe_when_reconnect(&mut self) -> Subscribe {
@@ -663,7 +680,7 @@ impl AsyncWs for XtSwapAsyncWs {
     }
 }
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize,Debug)]
 #[serde(rename_all = "camelCase")]
 struct XtUserOrderData {
     symbol: String,

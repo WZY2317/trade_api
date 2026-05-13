@@ -2,6 +2,7 @@ use crate::base::{self, AccountBase, ExchangeBase, MarketBase, OrderBase};
 use crate::swap::model::*;
 use common::error::Error;
 use hmac::Mac;
+use log::warn;
 use rust_decimal::Decimal;
 use std::str::FromStr;
 use url::form_urlencoded;
@@ -361,12 +362,13 @@ impl XtSwapRest {
             if !s.trade_switch || !s.is_open_api {
                 continue;
             }
+            let contract_size = s.contract_size;
             let tick_size = if s.min_step_price > Decimal::ZERO {
                 s.min_step_price
             } else {
                 Decimal::new(1, s.price_precision.into())
             };
-            let amount_size = Decimal::new(1, s.quantity_precision.into());
+            let amount_size = Decimal::new(1, s.quantity_precision.into()) * contract_size;
             let symbol = base::Symbol {
                 base: s.base_coin.to_ascii_uppercase(),
                 quote: s
@@ -384,7 +386,7 @@ impl XtSwapRest {
                 amount_size,
                 price_precision: s.price_precision,
                 amount_precision: s.quantity_precision,
-                min_qty: s.min_qty,
+                min_qty: s.min_qty * contract_size,
                 max_qty: Decimal::MAX,
                 min_notional: s.min_notional,
                 max_notional: if s.max_notional.is_zero() {
@@ -716,14 +718,14 @@ impl MarketBase for XtSwapRest {
             if !s.trade_switch || !s.is_open_api {
                 continue;
             }
-
+            let contract_size = s.contract_size;
             // quantityPrecision/pricePrecision are decimals digits; minStepPrice gives concrete tick size.
             let tick_size = if s.min_step_price > Decimal::ZERO {
                 s.min_step_price
             } else {
                 Decimal::new(1, s.price_precision.into())
             };
-            let amount_size = Decimal::new(1, s.quantity_precision.into());
+            let amount_size = Decimal::new(1, s.quantity_precision.into()) * contract_size;
             let symbol = base::Symbol {
                 base: s.base_coin.to_ascii_uppercase(),
                 quote: s
@@ -742,7 +744,7 @@ impl MarketBase for XtSwapRest {
                 amount_size,
                 price_precision: s.price_precision,
                 amount_precision: s.quantity_precision,
-                min_qty: s.min_qty,
+                min_qty: s.min_qty * contract_size,
                 max_qty: Decimal::MAX,
                 min_notional: s.min_notional,
                 max_notional: if s.max_notional.is_zero() {
@@ -1105,6 +1107,77 @@ impl XtSwapAsyncRest {
         Ok(XtSwapRest::hex_lower(bytes.as_slice()))
     }
 
+    /// Async version of `XtSwapRest::maybe_apply_position_settings`.
+    async fn apply_position_settings_async(
+        &self,
+        order: &base::Order,
+        params: &base::PostOrderParams,
+    ) {
+        let symbol = XtSwapRest::symbol_to_xt(&order.symbol);
+        let position_side = XtSwapRest::pos_side_to_xt(order.position_side).to_string();
+        let position_type = if params.is_cross {
+            "CROSSED"
+        } else {
+            "ISOLATED"
+        };
+
+        // change position type (CROSSED / ISOLATED)
+        let change_pairs = vec![
+            ("symbol".to_string(), symbol.clone()),
+            ("positionSide".to_string(), position_side.clone()),
+            ("positionType".to_string(), position_type.to_string()),
+        ];
+        let _ = self
+            .authed_post_form_async("/future/user/v1/position/change-type", change_pairs)
+            .await
+            .map(|r| r.into_result("change_position_type").ok());
+
+        // adjust leverage
+        let leverage_pairs = vec![
+            ("symbol".to_string(), symbol),
+            ("positionSide".to_string(), position_side),
+            ("leverage".to_string(), params.leverage.to_string()),
+        ];
+        let _ = self
+            .authed_post_form_async("/future/user/v1/position/adjust-leverage", leverage_pairs)
+            .await
+            .map(|r| r.into_result("adjust_leverage").ok());
+    }
+
+    async fn authed_post_form_async(
+        &self,
+        path: &'static str,
+        pairs: Vec<(String, String)>,
+    ) -> Result<XtResp<serde_json::Value>, Error> {
+        let body = XtSwapRest::build_sorted_query(pairs);
+        let ts = common::time_ms();
+        let sig = self.sign_body(path, &body, ts)?;
+        let url = self.host.join(path)?;
+        let rsp = self
+            .client
+            .request(base::rest::Method::POST, url)
+            .header("validate-appkey", &self.config.key)
+            .header("validate-timestamp", ts)
+            .header("validate-signature", sig)
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .body(body)
+            .send()
+            .await?;
+        let status = rsp.status();
+        let bytes = rsp.bytes().await?;
+        if !status.is_success() {
+            let resp_body = std::str::from_utf8(&bytes).unwrap_or("(non-utf8)");
+            warn!(
+                "XT_APPLY_SETTINGS_ERROR status={} path={} response_body={}",
+                status,
+                path,
+                resp_body,
+            );
+            return Err(Error::new(resp_body));
+        }
+        sonic_rs::from_slice(&bytes).map_err(|e| Error::new(&e.to_string()))
+    }
+
     async fn authed_get<T: serde::de::DeserializeOwned, P: serde::Serialize>(
         &self,
         path: &'static str,
@@ -1202,9 +1275,15 @@ impl XtSwapAsyncRest {
         let status = rsp.status();
         let bytes = rsp.bytes().await?;
         if !status.is_success() {
-            return Err(Error::new(
-                std::str::from_utf8(&bytes).unwrap_or("xt http error"),
-            ));
+            let resp_body = std::str::from_utf8(&bytes).unwrap_or("(non-utf8)");
+            log::warn!(
+                "XT_HTTP_ERROR status={} path={} request_body={} response_body={}",
+                status,
+                path,
+                body,
+                resp_body,
+            );
+            return Err(Error::new(resp_body));
         }
         sonic_rs::from_slice(&bytes).map_err(|e| Error::new(&e.to_string()))
     }
@@ -1241,6 +1320,60 @@ impl XtSwapAsyncRest {
 impl base::rest::AsyncRest for XtSwapAsyncRest {
     fn exchange(&self) -> base::Exchange {
         EXCHANGE
+    }
+
+    async fn get_markets(&self) -> Result<Vec<base::Market>, Error> {
+        let url = self.host.join("/future/market/v3/public/symbol/list")?;
+        let rsp = self.client.get(url).send().await?;
+        let status = rsp.status();
+        let bytes = rsp.bytes().await?;
+        if !status.is_success() {
+            return Err(Error::new(
+                std::str::from_utf8(&bytes).unwrap_or("xt http error"),
+            ));
+        }
+        let resp: XtResp<SymbolListResult> = sonic_rs::from_slice(&bytes)?;
+        let items = resp.into_result("get_markets")?.symbols;
+
+        let mut out = Vec::with_capacity(items.len());
+        for s in items {
+            if !s.trade_switch || !s.is_open_api {
+                continue;
+            }
+
+            let contract_size = s.contract_size;
+
+            let tick_size = if s.min_step_price > Decimal::ZERO {
+                s.min_step_price
+            } else {
+                Decimal::new(1, s.price_precision.into())
+            };
+            let amount_size = Decimal::new(1, s.quantity_precision.into()) * contract_size;
+            let symbol = base::Symbol {
+                base: s.base_coin.to_ascii_uppercase(),
+                quote: s.quote_coin.to_ascii_uppercase().parse().unwrap_or(base::QuoteCcy::Other),
+            };
+
+            out.push(base::Market {
+                exchange: EXCHANGE,
+                symbol,
+                base_asset: s.base_coin,
+                quote_asset: s.quote_coin,
+                tick_size,
+                amount_size,
+                price_precision: s.price_precision,
+                amount_precision: s.quantity_precision,
+                min_qty: s.min_qty * contract_size,
+                max_qty: Decimal::MAX,
+                min_notional: s.min_notional,
+                max_notional: if s.max_notional.is_zero() {
+                    base::Market::MAX_NOTIONAL
+                } else {
+                    s.max_notional
+                },
+            });
+        }
+        Ok(out)
     }
 
     async fn server_time(&self) -> Result<u64, Error> {
@@ -1341,7 +1474,14 @@ impl base::rest::AsyncRest for XtSwapAsyncRest {
         if order.exchange != EXCHANGE && order.exchange != base::Exchange::default() {
             order.exchange = EXCHANGE;
         }
-        let order_request = XtOrderReq::new(order.clone());
+        XtSwapRest::ensure_client_order_id(&mut order);
+        let params = _params.unwrap_or_default();
+
+        // Apply position type and leverage before placing order (same as sync version).
+        self.apply_position_settings_async(&order, &params).await;
+
+        let is_cross = params.is_cross;
+        let order_request = XtOrderReq::new(order.clone(), is_cross);
         let body = sonic_rs::to_string(&order_request).map_err(|e| Error::new(&e.to_string()))?;
         let resp: XtResp<serde_json::Value> = self
             .req(
@@ -1401,6 +1541,9 @@ impl base::rest::AsyncRest for XtSwapAsyncRest {
         _symbol: base::Symbol,
         order_id: base::OrderId<'_>,
     ) -> Result<(), Error> {
+        if order_id.is_empty() {
+            return Err(Error::new("xt cancel_order requires orderId"));
+        }
         let resp: XtResp<serde_json::Value> = self
             .authed_post_form(
                 "/future/trade/v1/order/cancel",

@@ -9,12 +9,12 @@ pub struct OkxWs {
     /// Vec<Channel, Payload>
     subscribes: WsReq,
     callbacks: Callbacks,
-    url: ws_tool::http::Uri,
+    url: http::Uri,
     config: ExConfig,
     inst_type: InstType,
 }
 
-fn ok_ws_uri(key: &str, is_testnet: bool) -> ws_tool::http::Uri {
+fn ok_ws_uri(key: &str, is_testnet: bool) -> http::Uri {
     let public_private = if key.is_empty() { "public" } else { "private" };
     if is_testnet {
         format!("wss://wspap.okx.com:8443/ws/v5/{public_private}?brokerId=9999")
@@ -418,7 +418,7 @@ impl AsyncWs for OkxAsyncWs {
         Ok(())
     }
 
-    fn ws_uri(&self) -> ws_tool::http::Uri {
+    fn ws_uri(&self) -> http::Uri {
         ok_ws_uri(&self.config.key, self.config.is_testnet)
     }
 

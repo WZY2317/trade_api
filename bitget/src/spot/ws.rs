@@ -42,7 +42,7 @@ impl AsyncWs for BgSpotAsyncWs {
         EXCHANGE
     }
 
-    fn ws_uri(&self) -> ws_tool::http::Uri {
+    fn ws_uri(&self) -> http::Uri {
         ws_uri(&self.config, !self.config.key.is_empty())
     }
 
@@ -221,7 +221,7 @@ impl AsyncWs for BgSpotAsyncWs {
 
 pub struct BitgetSpotWs {
     callbacks: Callbacks,
-    uri: ws_tool::http::Uri,
+    uri: http::Uri,
     config: ExConfig,
     subscribes: WsSubRequest,
     inst_type: ProductType,

@@ -476,7 +476,7 @@ impl<URL: BnRest> BnAsyncWs<URL> {
             ws_kind: BnWsKind::Public,
         }
     }
-    pub(crate) fn ws_url(&self) -> ws_tool::http::Uri {
+    pub(crate) fn ws_url(&self) -> http::Uri {
         let ws_kind = if URL::is_spot() {
             BnWsKind::Market
         } else {
@@ -826,7 +826,7 @@ impl<URL: BnRest> BnAsyncWs<URL> {
 }
 
 #[inline]
-pub(crate) fn bn_ws_url(is_testnet: bool, is_spot: bool, ws_kind: BnWsKind) -> ws_tool::http::Uri {
+pub(crate) fn bn_ws_url(is_testnet: bool, is_spot: bool, ws_kind: BnWsKind) -> http::Uri {
     let url = match (is_testnet, is_spot, ws_kind) {
         (false, false, BnWsKind::Public) => "wss://fstream.binance.com/public/stream",
         (false, false, BnWsKind::Market) => "wss://fstream.binance.com/market/stream",
@@ -900,7 +900,7 @@ impl AsyncWs for BnSwapAsyncWs {
     fn exchange(&self) -> Exchange {
         EXCHANGE
     }
-    fn ws_uri(&self) -> ws_tool::http::Uri {
+    fn ws_uri(&self) -> http::Uri {
         self.ws_url()
     }
     async fn subscribe(

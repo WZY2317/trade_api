@@ -146,6 +146,7 @@ pub(crate) fn qty_to_contracts_exact(base: &str, qty: Decimal) -> Result<i64, co
     let cs = contract_size_by_base(base);
     let contracts = (qty / cs).normalize();
     let truncated = contracts.trunc();
+  
     if truncated != contracts {
         return Err(common::Error::new(
             "xt futures qty must convert to integer contracts (qty/contract_size)",
@@ -570,6 +571,8 @@ pub struct XtOrderReq {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trigger_stop_price: Option<rust_decimal::Decimal>,
     pub position_side: PosSide,
+    /// CROSSED / ISOLATED
+    pub position_type: String,
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)]
@@ -597,18 +600,13 @@ where
 }
 
 impl XtOrderReq {
-    pub fn new(order: Order) -> Self {
+    pub fn new(order: Order, is_cross: bool) -> Self {
         let cs = contract_size_by_base(&order.symbol.base);
         let orig_qty = qty_to_contracts_exact(&order.symbol.base, order.amount)
-            .unwrap_or_else(|_| order.amount.trunc().to_i64().unwrap_or_default());
-        println!(
-            "qty_to_contracts: base={} qty={} contract_size={} -> {:?}",
-            order.symbol.base,
-            order.amount,
-            cs,
-            qty_to_contracts_exact(&order.symbol.base, order.amount)
-        );
-        println!("orig_qty: {orig_qty}");
+            .unwrap_or_else(|_| {
+                let contracts = (order.amount / cs).round();
+                contracts.to_i64().unwrap_or_default()
+            });
         let time_in_force = Some(
             match order.time_in_force {
                 base::TimeInForce::GTC => "GTC",
@@ -618,6 +616,11 @@ impl XtOrderReq {
             }
             .to_string(),
         );
+        let position_type = if is_cross {
+            "CROSSED"
+        } else {
+            "ISOLATED"
+        };
 
         Self {
             client_order_id: order.custom_order_id,
@@ -630,6 +633,7 @@ impl XtOrderReq {
             trigger_profit_price: None,
             trigger_stop_price: None,
             position_side: order.position_side,
+            position_type: position_type.to_string(),
         }
     }
 }
