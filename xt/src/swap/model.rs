@@ -535,6 +535,7 @@ pub(crate) struct BalanceItem {
     pub available_balance: rust_decimal::Decimal,
     pub open_order_margin_frozen: rust_decimal::Decimal,
     pub isolated_margin: rust_decimal::Decimal,
+    #[serde(default)]
     pub not_profit: rust_decimal::Decimal,
 }
 
