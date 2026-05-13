@@ -444,6 +444,7 @@ impl AccountBase for XtSwapRest {
                 acc.frozen_balance = it.open_order_margin_frozen + it.isolated_margin;
                 acc.margin_balance = it.wallet_balance;
                 acc.max_withdraw = it.available_balance;
+                acc.unrealized_pnl = it.not_profit;
             }
         }
         Ok(acc)
