@@ -200,7 +200,10 @@ impl<'de> Deserialize<'de> for BnSymbol {
             let month = (bytes[len - 4] - b'0') * 10 + bytes[len - 3] - b'0';
             let day = (bytes[len - 2] - b'0') * 10 + bytes[len - 1] - b'0';
             settlement_date = (year, month, day);
-            end = bytes.iter().position(|x| *x == b'_').unwrap();
+            // 找到 _ 的位置作为 quote 部分的分界；没有 _ 则保持原长
+            if let Some(underscore_pos) = bytes.iter().position(|x| *x == b'_') {
+                end = underscore_pos;
+            }
         }
 
         for quote_len in [4, 3] {
