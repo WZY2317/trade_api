@@ -4,8 +4,8 @@ use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use exchanges::base::*;
-use rustc_hash::FxHashMap;
 use http::Uri;
+use rustc_hash::FxHashMap;
 
 use super::model::{
     BybitOrder, BybitSymbol, DepthResp, OrderBookManager, Topic, WsBeginResp, WsEvent,

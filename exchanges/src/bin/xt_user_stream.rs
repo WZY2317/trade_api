@@ -95,7 +95,10 @@ async fn main() {
             let c = c.clone();
             async move {
                 let n = c.fetch_add(1, Ordering::Relaxed) + 1;
-                println!("[balance#{n}] total={} available={:?}", b.total, b.available);
+                println!(
+                    "[balance#{n}] total={} available={:?}",
+                    b.total, b.available
+                );
             }
         });
     }
@@ -115,4 +118,3 @@ async fn main() {
         bal_cnt.load(Ordering::Relaxed)
     );
 }
-

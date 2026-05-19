@@ -13,10 +13,12 @@ pub(super) use serde::{de::DeserializeOwned, Serialize};
 use url::Url;
 
 const HEADER_KEY: &str = "X-MBX-APIKEY";
+const PM_LISTEN_KEY: &str = "/papi/v1/listenKey";
 pub trait BnRest: Clone {
     fn new(url: Url) -> Self;
     fn url(&self) -> &Url;
     fn is_spot() -> bool;
+    fn is_pm() -> bool;
 }
 #[derive(Clone)]
 pub struct BnSwap(Url);
@@ -28,6 +30,9 @@ impl BnRest for BnSwap {
         &self.0
     }
     fn is_spot() -> bool {
+        false
+    }
+    fn is_pm() -> bool {
         false
     }
 }
@@ -45,7 +50,7 @@ impl<URL: BnRest> BinanceRest<URL> {
     pub fn new(conf: ExConfig) -> Self {
         let is_spot = URL::is_spot();
         let is_testnet = conf.is_testnet;
-        let url = bn_rest_url(is_testnet, is_spot);
+        let url = bn_rest_url(is_testnet, is_spot, URL::is_pm());
         let agent =
             common::agent::new_agent(url.host().unwrap().to_string(), conf.proxy.as_deref());
         Self {
@@ -657,7 +662,7 @@ impl<URL: BnRest> BnAsyncRest<URL> {
     pub fn new(conf: ExConfig) -> Self {
         let is_spot = URL::is_spot();
         let is_testnet = conf.is_testnet;
-        let url = bn_rest_url(is_testnet, is_spot);
+        let url = bn_rest_url(is_testnet, is_spot, URL::is_pm());
         Self {
             host: URL::new(url),
             client: new_async_rest_client(None, conf.proxy.as_deref()),
@@ -757,6 +762,58 @@ impl<URL: BnRest> BnAsyncRest<URL> {
         }
         Ok(body)
     }
+    pub async fn listen_key_req_create_pm(
+        &self,
+        method: Method,
+        query: Option<&str>,
+    ) -> Result<String, Error> {
+        let raw_url = "https://papi.binance.com";
+        let url_full = format!("{}{}", raw_url, PM_LISTEN_KEY);
+        let mut url = Url::parse(&url_full)?;
+        if let Some(query) = query {
+            url.set_query(Some(&format!("listenKey={query}")));
+        }
+        let r = self
+            .client
+            .request(method, url)
+            .header(HEADER_KEY, &self.key)
+            .send()
+            .await?;
+        log::info!("listen_key_req response: {r:?}");
+        let status = r.status();
+        let body = r.text().await?;
+        if !status.is_success() {
+            return Err(Error::new(&body));
+        }
+        let r: RspListenKey = sonic_rs::from_str(&body)?;
+        Ok(r.listen_key)
+    }
+
+    async fn listen_key_req_pm(
+        &self,
+        method: Method,
+        query: Option<&str>,
+    ) -> Result<String, Error> {
+        let raw_url: Url = "https://papi.binance.com".parse().unwrap();
+        let mut url = raw_url.join(PM_LISTEN_KEY)?;
+        if let Some(query) = query {
+            url.set_query(Some(&format!("listenKey={query}")));
+        }
+        log::info!("listen_key_req: {method} {url}");
+        let r = self
+            .client
+            .request(method, url)
+            .header(HEADER_KEY, &self.key)
+            .send()
+            .await?;
+        log::info!("listen_key_req response: {r:?}");
+        let status = r.status();
+        let body = r.text().await?;
+        if !status.is_success() {
+            return Err(Error::new(&body));
+        }
+        Ok(body)
+    }
     #[inline]
     pub async fn create_listen_key(&self) -> Result<String, Error> {
         let r = self.listen_key_req(Method::POST, None).await?;
@@ -768,7 +825,13 @@ impl<URL: BnRest> BnAsyncRest<URL> {
         let _r = self.listen_key_req(Method::PUT, Some(listen_key)).await?;
         Ok(())
     }
-
+    #[inline]
+    pub async fn refresh_listen_key_pm(&self, listen_key: &str) -> Result<(), Error> {
+        let _r = self
+            .listen_key_req_pm(Method::PUT, Some(listen_key))
+            .await?;
+        Ok(())
+    }
     pub async fn get_fund_4hour_interval(&self) -> Result<Vec<BnFundFourHour>, Error> {
         // 模拟盘该接口无法用该接口
         if self.is_testnet {
@@ -944,12 +1007,16 @@ fn test_serialize_amend_order_request() {
 }
 
 #[inline(always)]
-pub(crate) fn bn_rest_url(is_testnet: bool, is_spot: bool) -> Url {
-    let url = match (is_testnet, is_spot) {
-        (false, false) => "https://fapi.binance.com",
-        (false, true) => "https://api.binance.com",
-        (true, false) => "https://testnet.binancefuture.com",
-        (true, true) => "https://testnet.binance.vision",
+pub(crate) fn bn_rest_url(is_testnet: bool, is_spot: bool, is_pm: bool) -> Url {
+    let url = if is_pm {
+        "https://papi.binance.com"
+    } else {
+        match (is_testnet, is_spot) {
+            (false, false) => "https://fapi.binance.com",
+            (false, true) => "https://api.binance.com",
+            (true, false) => "https://testnet.binancefuture.com",
+            (true, true) => "https://testnet.binance.vision",
+        }
     };
     url.parse().unwrap()
 }

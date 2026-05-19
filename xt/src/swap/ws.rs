@@ -5,13 +5,13 @@ use crate::base::{self, model::OrderBook};
 use crate::swap::model::PrefixMulExt;
 use common::Error;
 use hmac::Mac;
+use http::Uri;
 use rust_decimal::Decimal;
 use rustc_hash::FxHashMap;
 use std::collections::VecDeque;
 use std::str::FromStr;
 use url::Url;
 use ws_tool::frame::OpCode;
-use http::Uri;
 
 const WS_MARKET: &str = "wss://fstream.xt.com/ws/market";
 const WS_USER: &str = "wss://fstream.xt.com/ws/user";
@@ -487,7 +487,10 @@ impl AsyncWs for XtSwapAsyncWs {
             return Ok(Some(common::time()));
         }
         if msg == b"ping" {
-            log::debug!("xt ws ping received, will reply pong: kind={:?}", self.ws_kind);
+            log::debug!(
+                "xt ws ping received, will reply pong: kind={:?}",
+                self.ws_kind
+            );
             self.pending_pong = true;
             return Ok(Some(common::time()));
         }
@@ -680,7 +683,7 @@ impl AsyncWs for XtSwapAsyncWs {
     }
 }
 
-#[derive(serde::Deserialize,Debug)]
+#[derive(serde::Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
 struct XtUserOrderData {
     symbol: String,

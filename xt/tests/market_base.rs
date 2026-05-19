@@ -45,7 +45,7 @@ fn test_markets_from_symbol_list_json() {
     );
     assert_eq!(m.tick_size, Decimal::new(1, 1)); // 0.1
     assert_eq!(m.amount_size, Decimal::new(1, 4)); // quantityPrecision 0 => 1 * contractSize 0.0001
-    assert_eq!(m.min_qty, Decimal::new(1, 4));     // minQty 1 * contractSize 0.0001
+    assert_eq!(m.min_qty, Decimal::new(1, 4)); // minQty 1 * contractSize 0.0001
     assert_eq!(m.min_notional, Decimal::new(10, 0));
 }
 

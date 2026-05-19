@@ -13,9 +13,9 @@ use ex_core::{
     OnBookTicker, OnConnectReady, OnConnectionChange, OnFunding, OnMarkPrice, OnOrder, OnPlanOrder,
     OnPosition, OnTrades,
 };
+use http::Uri;
 use rustc_hash::FxHashSet;
 use ws_tool::frame::OpCode;
-use http::Uri;
 
 #[derive(Serialize, Deserialize, PartialEq, Eq, Hash, Clone, Debug)]
 pub(crate) enum WsOp {

@@ -1192,9 +1192,7 @@ impl XtSwapAsyncRest {
             let resp_body = std::str::from_utf8(&bytes).unwrap_or("(non-utf8)");
             warn!(
                 "XT_APPLY_SETTINGS_ERROR status={} path={} response_body={}",
-                status,
-                path,
-                resp_body,
+                status, path, resp_body,
             );
             return Err(Error::new(resp_body));
         }
@@ -1374,7 +1372,11 @@ impl base::rest::AsyncRest for XtSwapAsyncRest {
             let amount_size = Decimal::new(1, s.quantity_precision.into()) * contract_size;
             let symbol = base::Symbol {
                 base: s.base_coin.to_ascii_uppercase(),
-                quote: s.quote_coin.to_ascii_uppercase().parse().unwrap_or(base::QuoteCcy::Other),
+                quote: s
+                    .quote_coin
+                    .to_ascii_uppercase()
+                    .parse()
+                    .unwrap_or(base::QuoteCcy::Other),
             };
 
             out.push(base::Market {
@@ -1433,8 +1435,9 @@ impl base::rest::AsyncRest for XtSwapAsyncRest {
     }
 
     async fn get_account(&self) -> Result<base::Account, Error> {
-        let resp: XtResp<Vec<BalanceItem>> =
-            self.authed_get("/future/user/v1/compat/balance/list", &()).await?;
+        let resp: XtResp<Vec<BalanceItem>> = self
+            .authed_get("/future/user/v1/compat/balance/list", &())
+            .await?;
         let items = resp.into_result("get_account")?;
         let mut acc = base::Account {
             exchange: EXCHANGE,
@@ -1443,9 +1446,10 @@ impl base::rest::AsyncRest for XtSwapAsyncRest {
         for it in items {
             if it.coin.eq_ignore_ascii_case(base::USDT) {
                 acc.balance = it.wallet_balance;
-                acc.available_balance = it.amount;  // amount = 净资产余额
-                acc.frozen_balance = it.open_order_margin_frozen + it.isolated_margin + it.crossed_margin;
-                acc.margin_balance = it.total_amount;  // totalAmount = 保证金余额
+                acc.available_balance = it.amount; // amount = 净资产余额
+                acc.frozen_balance =
+                    it.open_order_margin_frozen + it.isolated_margin + it.crossed_margin;
+                acc.margin_balance = it.total_amount; // totalAmount = 保证金余额
                 acc.max_withdraw = it.amount;
                 acc.unrealized_pnl = it.not_profit;
             }

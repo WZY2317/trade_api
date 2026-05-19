@@ -1,6 +1,7 @@
 use crate::generate_unique_id;
 use common::{time, Error};
 use ex_core::*;
+use http::Uri;
 use log::{error, info};
 use rustc_hash::FxHashMap;
 use serde::de::DeserializeOwned;
@@ -12,7 +13,6 @@ use std::sync::Arc;
 use std::thread;
 use std::thread::sleep;
 use ws_tool::frame::OpCode;
-use http::Uri;
 
 use crate::swap::model::{AuthReq, AuthRsp, PriSubscribe, PubSubRsp, PubSubscribe, WsBboRsp};
 use crate::swap::rest::EXCHANGE;

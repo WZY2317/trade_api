@@ -1,3 +1,4 @@
+use crate::pm;
 use crate::{base, BinanceSwapRest};
 use base::*;
 use common::error::Error;
@@ -41,6 +42,20 @@ pub enum OrderSide {
     Sell,
 }
 
+pub static UM_SYMBOL: Lazy<FxHashMap<String, String>> = Lazy::new(|| {
+    let mut map = FxHashMap::with_capacity_and_hasher(8, std::hash::BuildHasherDefault::default());
+    for info in pm::rest::BinancePmSwapRest::new(ExConfig::default())
+        .um_exchange_info()
+        .unwrap()
+        .symbols
+    {
+        if info.is_cm_contract() {
+            let base_asset = info.base_asset.clone();
+            map.insert(base_asset, info.symbol);
+        }
+    }
+    map
+});
 /// BnSymbol.inner.base -> BnSymbol.prefix_mul
 pub static SWAP_SYMBOL_TO_PREFIX_MUL: Lazy<FxHashMap<String, u16>> = Lazy::new(|| {
     let mut map = FxHashMap::with_capacity_and_hasher(8, std::hash::BuildHasherDefault::default());

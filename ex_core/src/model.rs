@@ -58,6 +58,7 @@ pub const USDT: &str = "USDT";
 pub enum Exchange {
     #[default]
     BinanceSwap,
+    BinancePm,
     XtSwap,
     GateSwap,
     OkxSwap,
@@ -163,7 +164,7 @@ impl Exchange {
             | Self::OkxFutures
             | Self::OkxMargin
             | Self::OkxOption => Self::OkxSpot,
-            Self::BinanceSpot | Self::BinanceSwap => Self::BinanceSpot,
+            Self::BinanceSpot | Self::BinanceSwap | Self::BinancePm => Self::BinanceSpot,
             Self::XtSwap => unimplemented!("xt spot unsupported yet"),
             Self::CoinexSpot | Self::CoinexSwap => Self::CoinexSpot,
             Self::KucoinSpot | Self::KucoinSwap => Self::KucoinSpot,
@@ -187,7 +188,7 @@ impl Exchange {
             | Self::OkxFutures
             | Self::OkxMargin
             | Self::OkxOption => Self::OkxSwap,
-            Self::BinanceSpot | Self::BinanceSwap => Self::BinanceSwap,
+            Self::BinanceSpot | Self::BinanceSwap | Self::BinancePm => Self::BinanceSwap,
             Self::XtSwap => Self::XtSwap,
             Self::CoinexSpot | Self::CoinexSwap => Self::CoinexSwap,
             Self::KucoinSpot | Self::KucoinSwap => Self::KucoinSwap,
@@ -204,9 +205,10 @@ impl Exchange {
         }
     }
 
-    pub fn iter() -> [Exchange; 21] {
+    pub fn iter() -> [Exchange; 22] {
         [
             Exchange::BinanceSwap,
+            Exchange::BinancePm,
             Exchange::XtSwap,
             Exchange::GateSwap,
             Exchange::OkxSwap,
@@ -927,6 +929,40 @@ pub struct PlanOrder {
     pub state: OrderState,
 }
 
+#[derive(Clone, PartialEq, Default, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Fill {
+    pub price: Decimal,
+
+    pub qty: Decimal,
+
+    pub commission: Decimal,
+
+    pub commissio_asset: String,
+}
+
+#[derive(Clone, PartialEq, Default, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarginOrderResponse {
+    pub symbol: Symbol,
+    pub order_id: u64,
+    pub client_order_id: String,
+    pub transact_time: u64,
+    pub price: Decimal,
+    pub orig_qty: Decimal,
+    pub execute_qty: Decimal,
+    pub cummulative_quote_qty: Decimal,
+    #[serde(rename = "UPPERCASE")]
+    pub status: OrderState,
+    pub time_in_force: TimeInForce,
+    #[serde(rename = "type")]
+    pub order_type: OrderType,
+    pub side: Side,
+    pub fills: Vec<Fill>,
+    pub margin_buy_borrow_amount: Option<Decimal>,
+    pub margin_buy_borrow_asset: Option<String>,
+    pub executed_qty: Decimal,
+}
 #[derive(Clone, PartialEq, Default, Debug, Serialize, Deserialize)]
 pub struct Order {
     pub exchange: Exchange,

@@ -4,13 +4,13 @@ use base::ws::Callbacks;
 use base::ws::*;
 use common::serde_aux::de_from_str;
 use hmac::{Hmac, Mac};
+use http::Uri;
 use log::error;
 use rustc_hash::FxHashMap;
 use sha2::Sha512;
 use sonic_rs::from_str;
 use std::fmt::Debug;
 use ws_tool::frame::OpCode;
-use http::Uri;
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
 pub enum Channel {

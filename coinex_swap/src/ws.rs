@@ -1,10 +1,10 @@
 use super::prelude::*;
 use common::time;
 use ex_core::*;
+use http::Uri;
 use rustc_hash::{FxHashMap, FxHashSet};
 use sonic_rs::from_str;
 use ws_tool::frame::OpCode;
-use http::Uri;
 
 pub struct CoinexSwapWs {
     subscribes: FxHashSet<WsReq>,

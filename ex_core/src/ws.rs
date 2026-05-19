@@ -1,5 +1,6 @@
 use crate::model::*;
 use common::Error;
+use http::Uri;
 use log::debug;
 use std::fmt::Display;
 use std::future::Future;
@@ -12,8 +13,7 @@ use tokio::net::TcpStream;
 use tokio::sync::oneshot;
 use tokio_rustls::client::TlsStream;
 use ws_tool::codec::{AsyncDeflateCodec, AsyncDeflateRecv, AsyncDeflateSend, DeflateCodec};
-use ws_tool::{frame::OpCode};
-use http::Uri;
+use ws_tool::frame::OpCode;
 
 pub type OnBookTicker = Box<dyn FnMut(BookTicker) + Send + Sync>;
 pub type OnOrder = Box<dyn FnMut(Order) + Send + Sync>;
@@ -336,8 +336,11 @@ pub fn ws_extension_header() -> String {
 
 /// 修复版 check_fn: ws-tool 的 AsyncDeflateCodec::check_fn 内部 is_server=true
 /// 导致客户端帧不 mask。此版本明确传 is_server=false，确保 mask_send_frame=true。
-pub fn xt_check_fn<S>(key: String, resp: http::Response<()>, stream: S) 
-    -> Result<AsyncDeflateCodec<S>, ws_tool::errors::WsError>
+pub fn xt_check_fn<S>(
+    key: String,
+    resp: http::Response<()>,
+    stream: S,
+) -> Result<AsyncDeflateCodec<S>, ws_tool::errors::WsError>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
@@ -359,7 +362,12 @@ where
     }
 
     // ✅ is_server = false → mask_send_frame = true (客户端必须 mask)
-    Ok(AsyncDeflateCodec::new(stream, FrameConfig::default(), pmd, false))
+    Ok(AsyncDeflateCodec::new(
+        stream,
+        FrameConfig::default(),
+        pmd,
+        false,
+    ))
 }
 
 pub fn ws_connect(url: &http::Uri) -> Result<WsSyncStream, common::Error> {

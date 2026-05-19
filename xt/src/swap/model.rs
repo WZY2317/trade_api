@@ -146,7 +146,7 @@ pub(crate) fn qty_to_contracts_exact(base: &str, qty: Decimal) -> Result<i64, co
     let cs = contract_size_by_base(base);
     let contracts = (qty / cs).normalize();
     let truncated = contracts.trunc();
-  
+
     if truncated != contracts {
         return Err(common::Error::new(
             "xt futures qty must convert to integer contracts (qty/contract_size)",
@@ -621,8 +621,8 @@ where
 impl XtOrderReq {
     pub fn new(order: Order, is_cross: bool) -> Self {
         let cs = contract_size_by_base(&order.symbol.base);
-        let orig_qty = qty_to_contracts_exact(&order.symbol.base, order.amount)
-            .unwrap_or_else(|_| {
+        let orig_qty =
+            qty_to_contracts_exact(&order.symbol.base, order.amount).unwrap_or_else(|_| {
                 let contracts = (order.amount / cs).round();
                 contracts.to_i64().unwrap_or_default()
             });
@@ -635,11 +635,7 @@ impl XtOrderReq {
             }
             .to_string(),
         );
-        let position_type = if is_cross {
-            "CROSSED"
-        } else {
-            "ISOLATED"
-        };
+        let position_type = if is_cross { "CROSSED" } else { "ISOLATED" };
 
         Self {
             client_order_id: order.custom_order_id,

@@ -45,6 +45,9 @@ impl BnRest for BnSpot {
     fn is_spot() -> bool {
         true
     }
+    fn is_pm() -> bool {
+        false
+    }
 }
 
 pub type BinanceSpotRest = BinanceRest<BnSpot>;

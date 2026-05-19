@@ -6,13 +6,13 @@ use aevo::ws::AevoWs;
 use bitget::profile::BgWsKind;
 use bitget::{BgSpotAsyncWs, BgSwapAsyncWs, BitgetSpotWs};
 use common::Error;
+use http::Uri;
 use huobi::{AccountHeartbeat, GeneralHeartbeat, HuobiSwapAsyncWs, HuobiSwapWs, HuobiWsType, Pong};
 use log::{error, warn};
 use serde::de::DeserializeOwned;
 use tokio::sync::mpsc::Receiver;
 use tokio::sync::oneshot;
 use ws_tool::frame::OpCode;
-use http::Uri;
 
 pub use ex_core::ws::*;
 
@@ -275,7 +275,7 @@ async fn async_ws_state_main_loop(
             if let Some(cb) = &mut connection_cb {
                 cb(WebsocketEvent::Disconnected(state.exchange()));
             }
-            
+
             uri = state.ws_uri();
             (r, w) = reconnect(&uri, conf.proxy.as_deref()).await;
 
