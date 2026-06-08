@@ -938,7 +938,8 @@ pub struct Fill {
 
     pub commission: Decimal,
 
-    pub commissio_asset: String,
+    #[serde(rename = "commissionAsset")]
+    pub commission_asset: String,
 }
 
 #[derive(Clone, PartialEq, Default, Debug, Serialize, Deserialize)]
@@ -1641,6 +1642,7 @@ pub struct FundingWs {
     pub exchange: Exchange,
     pub symbol: Symbol,
     pub funding_rate: Decimal,
+
 }
 
 #[derive(Debug, Clone, Serialize, Eq, PartialEq, Default, Deserialize)]

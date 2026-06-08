@@ -135,7 +135,7 @@ pub fn init_logger_with_result(filename: Option<String>) -> Result<(), Error> {
 
 fn get_log_path(filename: Option<String>) -> PathBuf {
     let log_file_name = env::var(ENV_LOG_FILE_NAME)
-        .unwrap_or_else(|_| filename.unwrap_or_else(|| "logs/qm_trade.log".to_string()));
+        .unwrap_or_else(|_| filename.unwrap_or_else(|| "logs/trade_api.log".to_string()));
 
     env::current_dir().unwrap().join(log_file_name)
 }

@@ -109,8 +109,9 @@ impl<URL: BnRest> BinancePmAsyncSwapWs<URL> {
             log::info!("TODO payload_listen_key not handled: {data}");
             return Ok(None);
         }
+        // println!("received payload: {data}");
         let payload = sonic_rs::from_str::<PmStream>(data)?;
-
+        // dbg!(&payload);
         match payload {
             PmStream::AccountUpdate(update) => {
                 if let Some(ref cb) = self.sub.pos_update_cb {
@@ -141,6 +142,9 @@ impl<URL: BnRest> BinancePmAsyncSwapWs<URL> {
             }
             PmStream::RiskLevelChange => {
                 log::warn!("unhandled payload");
+            }
+            PmStream::Unknown => {
+                log::debug!("unhandled unknown PM stream");
             }
         }
         Ok(Some(common::time()))

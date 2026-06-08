@@ -742,6 +742,9 @@ impl<URL: BnRest> BnAsyncWs<URL> {
                     if let Some(ref cb) = self.sub.funding_rate_cb {
                         cb((&payload).into()).await;
                     }
+                    if let Some(ref cb) = self.sub.funding_rate_update_cb {
+                        cb((&payload).into()).await;
+                    }
                     if let Some(ref cb) = self.sub.mark_price_cb {
                         cb(payload.into()).await;
                     }

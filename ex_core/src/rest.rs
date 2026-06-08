@@ -469,6 +469,9 @@ pub trait AsyncRest {
     async fn get_commission_rate_by_symbol(&self, symbol: Symbol) -> Result<CommissionRate, Error> {
         Err(common::err!("not implemented"))
     }
+    async fn get_assets(&self) -> Result<Vec<Asset>, Error> {
+        Err(common::err!("not implemented"))
+    }
     async fn get_open_orders(&self) -> Result<Vec<Order>, Error> {
         Err(common::err!("not implemented"))
     }
@@ -480,7 +483,6 @@ pub trait AsyncRest {
         order: Order,
         _params: Option<PostOrderParams>,
     ) -> Result<Order, Error>;
-
     async fn force_close_position(
         &self,
         position: &Position,

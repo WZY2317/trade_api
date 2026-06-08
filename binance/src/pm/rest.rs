@@ -9,7 +9,7 @@ use super::swap::rest::BinanceSwapRest;
 use common::Error;
 use ex_core::{
     AccountBase, AsyncRest, ExConfig, Exchange, Funding, MarginOrderResponse, Order, OrderBase,
-    OrderId, PostOrderParams, Symbol,
+    OrderId, PostOrderParams, Symbol,Asset
 };
 use rust_decimal::Decimal;
 use std::ops::Deref;
@@ -22,6 +22,7 @@ mod path {
     pub const PATH_UMEXCHANGE_INFO: &str = "/dapi/v1/exchangeInfo";
     pub const PATH_CMEXCHANGE_INFO: &str = "/papi/v1/cm/order";
     pub const PATH_MARGIN_ORDER: &str = "/papi/v1/margin/order";
+    pub const PATH_MARGIN_OPEN_ORDER: &str = "/papi/v1/margin/openOrder";
     pub const PATH_MARGIN_LOAN: &str = "/papi/v1/marginLoan";
     pub const PATH_REPAY_LOAD: &str = "/papi/v1/repayLoan";
     pub const ACCOUNT: &str = "/papi/v1/balance";
@@ -30,12 +31,14 @@ mod path {
     pub const CM_POSITION_RISK: &str = "/papi/v1/cm/positionRisk";
     #[allow(dead_code)]
     pub const UM_OPEN_ORDERS: &str = "/papi/v1/um/openOrders";
+    pub const UM_OPEN_ORDER: &str = "/papi/v1/um/openOrder";
     #[allow(dead_code)]
     pub const CM_OPEN_ORDERS: &str = "/papi/v1/cm/openOrders";
     #[allow(dead_code)]
     pub const UM_ACCOUNT: &str = "/papi/v1/um/account";
     #[allow(dead_code)]
     pub const CM_ACCOUNT: &str = "/papi/v1/cm/account";
+    pub const PM_BALANCE: &str = "/papi/v1/balance";
 }
 
 #[derive(Clone)]
@@ -220,7 +223,28 @@ impl BinancePmSwapAsyncRest {
     pub fn new(config: ExConfig) -> Self {
         Self(BnAsyncRest::new(config))
     }
-
+    pub async fn get_coin_account(&self) -> Result<Vec<Asset>, Error> {
+        let cm_asset: CMAccountRes = self.get_signed(path::CM_ACCOUNT, &()).await?;
+        Ok(cm_asset
+            .assets
+            .into_iter()
+            .map(|it| it.into())
+            .filter(|a: &Asset| a.balance > Decimal::ZERO )
+            .collect())
+    }
+    /// 查询账户余额，asset 非空时返回单个资产，空字符串时返回全部资产
+    pub async fn get_balance(&self, asset: &str) -> Result<Vec<PmAccountInfo>, Error> {
+        let query = BalanceQuery { asset };
+        if asset.is_empty() {
+            // 不带 asset 参数 → 返回 Vec
+            let list: Vec<PmAccountInfo> = self.get_signed(path::PM_BALANCE, &query).await?;
+            Ok(list)
+        } else {
+            // 带 asset 参数 → 返回单个对象，包装成 Vec 统一返回
+            let info: PmAccountInfo = self.get_signed(path::PM_BALANCE, &query).await?;
+            Ok(vec![info])
+        }
+    }
     /// UM 合约下单（美元本位永续）
     pub async fn post_um_order(
         &self,
@@ -240,7 +264,24 @@ impl BinancePmSwapAsyncRest {
         log::info!("[async] post_um_order {order:?}");
         Ok(order)
     }
-
+    /// 查 UM 当前挂单 GET /papi/v1/um/openOrder
+    /// orderId 或 origClientOrderId 至少填一个
+    pub async fn get_um_order(
+        &self,
+        symbol: Symbol,
+        order_id: Option<OrderId<'_>>,
+        orig_client_order_id: Option<&str>,
+    ) -> Result<Order, Error> {
+        let query = GetOrderRequest {
+            symbol: BnSymbol::new(symbol, false),
+            order_id,
+            orig_client_order_id,
+        };
+        let resp: OpenOrderResponse = self
+            .get_signed(path::UM_OPEN_ORDER, &query)
+            .await?;
+        Ok(resp.into())
+    }
     /// CM 合约下单（币本位永续）
     pub async fn post_cm_order(
         &self,
@@ -318,7 +359,22 @@ impl BinancePmSwapAsyncRest {
             .await?;
         Ok(order_resp.into())
     }
-
+    pub async fn get_margin_order(
+        &self,
+        symbol: Symbol,
+        order_id: Option<&str>,
+        orig_client_order_id: Option<&str>,
+    ) -> Result<MarginOrderQueryResp, Error> {
+        let query = GetOrderRequest {
+            symbol: BnSymbol::new(symbol, false),
+            order_id,
+            orig_client_order_id,
+        };
+        let resp: MarginOrderQueryResp = self
+            .get_signed(path::PATH_MARGIN_OPEN_ORDER, &query)
+            .await?;
+        Ok(resp)
+    }
     /// 取消杠杆账户订单
     pub async fn cancel_margin_order(
         &self,
@@ -409,7 +465,7 @@ impl AsyncRest for BinancePmSwapAsyncRest {
             margin_balance: info.account_maint_margin,
             unrealized_pnl: Decimal::ZERO,
             max_withdraw: info.virtual_max_withdraw_amount,
-            ..Default::default()
+            ..Default::default()    
         })
     }
 

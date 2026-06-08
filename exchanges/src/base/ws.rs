@@ -1147,7 +1147,17 @@ impl AsyncWebsocket {
 
         subscribe.symbols = symbols;
     }
+    pub fn subscribe_funding_update<F, Fut>(&self, symbols: Vec<Symbol>, f: F)
+    where
+        F: Fn(Funding) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + Sync + 'static,
+    {
+        self.validate_symbols(&symbols);
+        let mut subscribe = self.subscribe.try_lock().unwrap();
+        subscribe.funding_rate_update_cb = Some(Box::new(move |x| Box::pin(f(x))));
 
+        subscribe.symbols = symbols;
+    }
     pub fn subscribe_plan_order<F, Fut>(&self, symbols: Vec<Symbol>, f: F)
     where
         F: Fn(Box<PlanOrder>) -> Fut + Send + Sync + 'static,

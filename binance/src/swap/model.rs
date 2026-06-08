@@ -46,8 +46,8 @@ pub static UM_SYMBOL: Lazy<FxHashMap<String, String>> = Lazy::new(|| {
     let mut map = FxHashMap::with_capacity_and_hasher(8, std::hash::BuildHasherDefault::default());
     for info in pm::rest::BinancePmSwapRest::new(ExConfig::default())
         .um_exchange_info()
-        .unwrap()
-        .symbols
+        .map(|info| info.symbols)
+        .unwrap_or_default()
     {
         if info.is_cm_contract() {
             let base_asset = info.base_asset.clone();
@@ -59,7 +59,9 @@ pub static UM_SYMBOL: Lazy<FxHashMap<String, String>> = Lazy::new(|| {
 /// BnSymbol.inner.base -> BnSymbol.prefix_mul
 pub static SWAP_SYMBOL_TO_PREFIX_MUL: Lazy<FxHashMap<String, u16>> = Lazy::new(|| {
     let mut map = FxHashMap::with_capacity_and_hasher(8, std::hash::BuildHasherDefault::default());
-    for symbol in BinanceSwapRest::default().exchange_info().unwrap() {
+    for symbol in BinanceSwapRest::default()
+        .exchange_info()
+        .unwrap_or_default() {
         let symbol = symbol.symbol;
         if symbol.prefix_mul != 1 {
             map.insert(symbol.inner.base, symbol.prefix_mul);
@@ -71,8 +73,8 @@ pub static SPOT_SYMBOL_TO_PREFIX_MUL: Lazy<FxHashMap<String, u16>> = Lazy::new(|
     let mut map = FxHashMap::with_capacity_and_hasher(8, std::hash::BuildHasherDefault::default());
     for symbol in crate::BinanceSpotRest::new(ExConfig::default())
         .spot_exchange_info()
-        .unwrap()
-        .symbols
+        .map(|info| info.symbols)
+        .unwrap_or_default()
     {
         let symbol = symbol.symbol;
         if symbol.prefix_mul != 1 {
@@ -210,7 +212,8 @@ impl<'de> Deserialize<'de> for BnSymbol {
 
         let mut settlement_date = (0, 0, 0);
         let mut end = len;
-        if bytes.last().unwrap().is_ascii_digit() {
+        // 只有最后6字节全是数字才是日期格式，例如 BTCUSDT_231229
+        if len >= 6 && bytes[len - 6..].iter().all(|b| b.is_ascii_digit()) {
             let year = (bytes[len - 6] - b'0') * 10 + bytes[len - 5] - b'0';
             let month = (bytes[len - 4] - b'0') * 10 + bytes[len - 3] - b'0';
             let day = (bytes[len - 2] - b'0') * 10 + bytes[len - 1] - b'0';
@@ -610,6 +613,22 @@ impl From<&MarkPricePayload> for base::FundingWs {
             exchange: EXCHANGE,
             symbol: value.symbol.clone().into(),
             funding_rate: value.fund_rate,
+        }
+    }
+}
+impl From<&MarkPricePayload> for base::Funding {
+    fn from(value: &MarkPricePayload) -> Self {
+        Self {
+            exchange: EXCHANGE,
+            symbol: value.symbol.clone().into(),
+            funding_rate: value.fund_rate,
+            next_funding_at: chrono::DateTime::from_timestamp_millis(
+                value.next_fund_time_ms as i64,
+            )
+            .unwrap_or_default()
+            .naive_utc(),
+            funding_interval_hours: 8,
+            next_funding_predict: None,
         }
     }
 }
@@ -1053,10 +1072,18 @@ pub enum Filter {
     LotSize(LotSize),
     MarketLotSize(MarketLotSize),
     MaxNumOrders(MaxNumOrders),
+    MaxNumOrderLists(MaxNumOrderLists),
     MaxNumAlgoOrders(MaxNumAlgoOrders),
+    MaxNumIcebergOrders(MaxNumIcebergOrders),
     MinNotional(MinNotional),
     PercentPrice(PercentPrice),
-    PositionRiskControl(PositionRiskControl),
+    PercentPriceBySide(PercentPriceBySide),
+    TrailingDelta(TrailingDelta),
+    IcebergParts(IcebergParts),
+    #[serde(rename = "T_PLUS_SELL")]
+    TPlusSell(TPlusSell),
+    #[serde(other)]
+    Unknown,
 }
 #[derive(Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -1100,6 +1127,49 @@ pub struct MaxNumOrders {
 #[serde(rename_all = "camelCase")]
 pub struct MaxNumAlgoOrders {
     pub limit: usize,
+}
+
+#[derive(Deserialize, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct MaxNumOrderLists {
+    pub limit: usize,
+}
+
+#[derive(Deserialize, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct MaxNumIcebergOrders {
+    pub limit: usize,
+}
+
+#[derive(Deserialize, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PercentPriceBySide {
+    pub bid_multiplier_up: Decimal,
+    pub bid_multiplier_down: Decimal,
+    pub ask_multiplier_up: Decimal,
+    pub ask_multiplier_down: Decimal,
+}
+
+#[derive(Deserialize, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct TrailingDelta {
+    pub min_trailing_above_delta: u32,
+    pub max_trailing_above_delta: u32,
+    pub min_trailing_below_delta: u32,
+    pub max_trailing_below_delta: u32,
+}
+
+#[derive(Deserialize, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct IcebergParts {
+    pub limit: usize,
+}
+
+#[derive(Deserialize, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct TPlusSell {
+    #[serde(rename = "T_plus_sell_status")]
+    pub t_plus_sell_status: String,
 }
 
 #[derive(Deserialize, Debug)]
@@ -1997,6 +2067,47 @@ pub struct BnFundFourHour {
     // 资金费率上限的系数
     pub adjusted_funding_rate_cap: Decimal,
     pub adjusted_funding_rate_floor: Decimal,
+}
+
+/// 查询资金费率历史 请求参数
+#[derive(Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct FundingRateHistoryParams {
+    pub symbol: BnSymbol,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start_time: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end_time: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+/// 查询资金费率历史 响应
+#[derive(Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+#[allow(dead_code)]
+pub struct BnFundingRateHistory {
+    pub symbol: BnSymbol,
+    pub funding_rate: Decimal,
+    /// 资金费时间 (ms)
+    pub funding_time: u64,
+    /// 资金费对应标记价格
+    pub mark_price: Decimal,
+}
+
+impl BnFundingRateHistory {
+    pub fn to_funding(self) -> Funding {
+        Funding {
+            exchange: EXCHANGE,
+            symbol: self.symbol.into(),
+            funding_rate: self.funding_rate,
+            funding_interval_hours: 8, // 默认8小时
+            next_funding_predict: None,
+            next_funding_at: chrono::DateTime::from_timestamp_millis(self.funding_time as i64)
+                .unwrap()
+                .naive_utc(),
+        }
+    }
 }
 
 #[derive(Deserialize)]

@@ -3,7 +3,7 @@ use crate::swap::{
     self,
     model::{BnOrderState, ExecutionType},
 };
-use ex_core::{Fill, MarginOrderResponse, Order, OrderType, PosSide, PrefixMulExt, TimeInForce};
+use ex_core::{Fill, MarginOrderResponse, Order, OrderId, OrderType, PosSide, PrefixMulExt, TimeInForce};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
@@ -211,7 +211,7 @@ pub struct MarginOrderRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub time_in_force: Option<TimeInForce>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub client_order_id: Option<String>,
+    pub new_client_order_id: Option<String>,
 }
 impl MarginOrderRequest {
     pub fn new(order: &Order) -> Self {
@@ -236,7 +236,7 @@ impl MarginOrderRequest {
             } else {
                 None
             },
-            client_order_id: order.custom_order_id.clone(),
+            new_client_order_id: order.custom_order_id.clone(),
         }
     }
 }
@@ -520,12 +520,27 @@ pub enum AccountEventType {
 #[allow(dead_code)]
 #[serde(tag = "e", rename_all = "SCREAMING_SNAKE_CASE")] // 以 `e` 字段区分变体
 pub enum PmStream {
-    AccountUpdate(AccountUpdate),
     OrderTradeUpdate(OrderTradeUpdate),
     #[serde(rename = "executionReport")]
     MarginOrderUpdate(MarginOrderDetail),
     #[serde(rename = "RISK_LEVEL_CHANGE")]
     RiskLevelChange,
+    AccountUpdate(AccountUpdate),
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Deserialize)]
+#[allow(dead_code)]
+pub struct AccountUpdateV2 {
+    #[serde(rename = "e")]
+    pub event_type: String,
+    #[serde(rename = "E")]
+    pub event_time: u64,
+    #[serde(rename = "T")]
+    pub transaction_time: u64,
+    #[serde(rename = "a")]
+    pub account: AccountUpdateData,
 }
 #[derive(Debug, Deserialize)]
 #[allow(dead_code)]
@@ -556,8 +571,9 @@ pub struct AccountUpdate {
     pub fs: String,
     #[serde(rename = "E")]
     pub event_time: u64,
-    #[serde(rename = "e")]
+    #[serde(rename = "T", default)]
     pub trans_time: u64,
+    #[serde(default)]
     pub i: Option<String>,
     pub a: AccountUpdateData,
 }
@@ -570,6 +586,81 @@ pub struct AccountUpdateData {
     pub balance: Vec<Balance>,
     #[serde(rename = "P")]
     pub pos: Vec<PmPosition>,
+}
+
+/// /papi/v1/balance 查询参数
+#[derive(Debug, Serialize)]
+pub struct BalanceQuery<'a> {
+    #[serde(skip_serializing_if = "str::is_empty")]
+    pub asset: &'a str,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CMAccountRes
+{
+    pub assets: Vec<CMAsset>,
+    pub positions: Vec<CMPosition>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CMAsset
+{
+    pub asset: String,
+    /// 全仓账户余额
+    pub cross_wallet_balance: Decimal,
+    /// 全仓持仓未实现盈亏
+    pub cross_un_pnl: Decimal,
+    /// 维持保证金
+    pub maint_margin: Decimal,
+    /// 当前所需起始保证金
+    pub initial_margin: Decimal,
+    /// 持仓所需起始保证金(基于最新标记价格)
+    pub position_initial_margin: Decimal,
+    /// 当前挂单所需起始保证金(基于最新标记价格)
+    pub open_order_initial_margin: Decimal,
+    /// 更新时间
+    pub update_time: i64,
+}
+impl From<CMAsset> for ex_core::model::Asset {
+    fn from(v: CMAsset) -> Self {
+        ex_core::model::Asset {
+            asset: v.asset,
+            balance: v.cross_wallet_balance,
+            available_balance: v.cross_wallet_balance - v.initial_margin - v.open_order_initial_margin,
+            frozen_balance: v.initial_margin + v.open_order_initial_margin,
+            unrealized_pnl: v.cross_un_pnl,
+        }
+    }
+}
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CMPosition
+{
+    pub symbol: BnSymbol,
+    pub position_amt: Decimal,
+    /// 起始保证金
+    pub initial_margin: Decimal,
+    /// 维持保证金
+    pub maint_margin: Decimal,
+    /// 未实现盈亏
+    pub unrealized_profit: Decimal,
+    /// 持仓所需起始保证金(基于最新标记价格)
+    pub position_initial_margin: Decimal,
+    /// 当前挂单所需起始保证金(基于最新标记价格)
+    pub open_order_initial_margin: Decimal,
+    /// 杠杆倍数
+    #[serde(deserialize_with = "common::serde_aux::de_from_str")]
+    pub leverage: u8,
+    /// 持仓方向
+    pub position_side: BnPosSide,
+    /// 开仓均价
+    pub entry_price: Decimal,
+    /// 最大可开数量
+    pub max_qty: Decimal,
+    /// 更新时间
+    pub update_time: i64,
 }
 #[derive(Debug, Deserialize, Clone)]
 pub struct Balance {
@@ -665,10 +756,10 @@ pub struct OrderDetail {
     #[serde(rename = "x")]
     pub execution_type: ExecutionType,
 
-    #[serde(rename = "L")]
+    #[serde(rename = "p")]
     pub price: Decimal,
 
-    #[serde(rename = "l")]
+    #[serde(rename = "q")]
     pub amount: Decimal,
 
     #[serde(rename = "i")]
@@ -770,10 +861,6 @@ impl From<OrderDetail> for Order {
 #[derive(Debug, Deserialize)]
 #[allow(dead_code)]
 pub struct MarginOrderDetail {
-    /// 事件类型 executionReport
-    #[serde(rename = "e")]
-    pub event_type: String,
-
     /// 事件时间
     #[serde(rename = "E")]
     pub event_time: u64,
@@ -811,6 +898,16 @@ pub struct MarginOrderDetail {
     #[serde(default)]
     pub stop_price: Decimal,
 
+    /// OCO订单 OrderListId (-1 表示非OCO)
+    #[serde(rename = "g")]
+    #[serde(default)]
+    pub order_list_id: i64,
+
+    /// 原始订单自定义ID (撤单场景下可见)
+    #[serde(rename = "C")]
+    #[serde(default)]
+    pub orig_client_order_id: String,
+
     /// 冰山订单数量
     #[serde(rename = "F")]
     #[serde(default)]
@@ -824,8 +921,9 @@ pub struct MarginOrderDetail {
     #[serde(rename = "X")]
     pub order_status: String,
 
-    /// 订单被拒绝的原因
+    /// 订单被拒绝的原因 (可选，仅在 rejection 时有值)
     #[serde(rename = "r")]
+    #[serde(default)]
     pub reject_reason: String,
 
     /// orderId
@@ -859,12 +957,8 @@ pub struct MarginOrderDetail {
 
     /// 成交ID
     #[serde(rename = "t")]
-    pub trade_id: i64,
-
-    /// 被阻止撮合交易的ID (仅STP触发过期时可见)
-    #[serde(rename = "v")]
     #[serde(default)]
-    pub prevented_match_id: i64,
+    pub trade_id: i64,
 
     /// IGNORE
     #[serde(rename = "I")]
@@ -898,6 +992,7 @@ pub struct MarginOrderDetail {
 
     /// Working Time; 订单被添加到 order book 的时间
     #[serde(rename = "W")]
+    #[serde(default)]
     pub working_time: u64,
 
     /// SelfTradePreventionMode
@@ -936,6 +1031,163 @@ impl From<MarginOrderDetail> for Order {
             },
             side: detail.side.into(),
             state: match detail.order_status.as_str() {
+                "NEW" => ex_core::model::OrderState::New,
+                "PARTIALLY_FILLED" => ex_core::model::OrderState::PartiallyFilled,
+                "FILLED" => ex_core::model::OrderState::Filled,
+                "CANCELED" | "REJECTED" => ex_core::model::OrderState::Cancelled,
+                "EXPIRED" => ex_core::model::OrderState::Expired,
+                _ => ex_core::model::OrderState::Cancelled,
+            },
+            ..Default::default()
+        }
+    }
+}
+
+/// 查当前挂单请求参数 GET /papi/v1/um/openOrder
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct GetOrderRequest<'a> {
+    pub symbol: BnSymbol,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub order_id: Option<OrderId<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub orig_client_order_id: Option<&'a str>,
+}
+
+/// 查当前挂单响应 GET /papi/v1/um/openOrder
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenOrderResponse {
+    pub symbol: BnSymbol,
+    pub order_id: u64,
+    pub client_order_id: String,
+    pub price: Decimal,
+    pub avg_price: Decimal,
+    pub orig_qty: Decimal,
+    pub executed_qty: Decimal,
+    #[serde(rename = "cumQuote")]
+    pub cum_quote: Decimal,
+    pub status: String,
+    pub time_in_force: TimeInForce,
+    #[serde(rename = "type")]
+    pub order_type: BnOrderType,
+    pub side: OrderSide,
+    #[serde(rename = "positionSide")]
+    pub position_side: BnPosSide,
+    pub reduce_only: bool,
+    pub time: u64,
+    pub update_time: u64,
+    #[serde(rename = "origType")]
+    #[serde(default)]
+    pub orig_type: String,
+    #[serde(rename = "selfTradePreventionMode")]
+    #[serde(default)]
+    pub stp_mode: String,
+    #[serde(rename = "goodTillDate")]
+    #[serde(default)]
+    pub good_till_date: u64,
+    #[serde(rename = "priceMatch")]
+    #[serde(default)]
+    pub price_match: String,
+}
+
+impl From<OpenOrderResponse> for Order {
+    fn from(resp: OpenOrderResponse) -> Self {
+        let bn_symbol = resp.symbol;
+        let prefix_mul = bn_symbol.prefix_mul;
+        Order {
+            exchange: ex_core::Exchange::BinancePm,
+            symbol: bn_symbol.into(),
+            order_id: resp.order_id.to_string(),
+            custom_order_id: Some(resp.client_order_id),
+            price: Some(prefix_mul.price2ex(resp.price)),
+            amount: resp.orig_qty,
+            filled_amount: resp.executed_qty,
+            typ: match resp.order_type {
+                BnOrderType::Limit => OrderType::Limit,
+                BnOrderType::Market => OrderType::Market,
+            },
+            time_in_force: resp.time_in_force,
+            side: resp.side.into(),
+            position_side: resp.position_side.to_base(resp.orig_qty.is_sign_positive()),
+            state: match resp.status.as_str() {
+                "NEW" => ex_core::model::OrderState::New,
+                "PARTIALLY_FILLED" => ex_core::model::OrderState::PartiallyFilled,
+                "FILLED" => ex_core::model::OrderState::Filled,
+                "CANCELED" | "REJECTED" => ex_core::model::OrderState::Cancelled,
+                "EXPIRED" => ex_core::model::OrderState::Expired,
+                _ => ex_core::model::OrderState::Cancelled,
+            },
+            reduce_only: resp.reduce_only,
+            ..Default::default()
+        }
+    }
+}
+
+/// 查询杠杆账户订单响应 GET /papi/v1/margin/order
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarginOrderQueryResp {
+    pub client_order_id: String,
+    pub order_id: u64,
+    pub symbol: BnSymbol,
+    pub price: Decimal,
+    pub orig_qty: Decimal,
+    pub executed_qty: Decimal,
+    #[serde(rename = "cummulativeQuoteQty")]
+    pub cummulative_quote_qty: Decimal,
+    pub status: String,
+    #[serde(rename = "type")]
+    pub order_type: String,
+    pub side: String,
+    #[serde(rename = "timeInForce")]
+    pub time_in_force: String,
+    #[serde(rename = "isWorking")]
+    pub is_working: bool,
+    #[serde(rename = "icebergQty")]
+    #[serde(default)]
+    pub iceberg_qty: Decimal,
+    #[serde(rename = "stopPrice")]
+    #[serde(default)]
+    pub stop_price: Decimal,
+    pub time: u64,
+    pub update_time: u64,
+    #[serde(rename = "accountId")]
+    #[serde(default)]
+    pub account_id: u64,
+    #[serde(rename = "selfTradePreventionMode")]
+    #[serde(default)]
+    pub stp_mode: String,
+}
+
+impl From<MarginOrderQueryResp> for Order {
+    fn from(resp: MarginOrderQueryResp) -> Self {
+        let bn_symbol: BnSymbol = resp.symbol;
+        let prefix_mul = bn_symbol.prefix_mul;
+        Order {
+            exchange: ex_core::Exchange::BinancePm,
+            symbol: bn_symbol.into(),
+            order_id: resp.order_id.to_string(),
+            custom_order_id: Some(resp.client_order_id),
+            price: Some(prefix_mul.price2ex(resp.price)),
+            amount: resp.orig_qty,
+            filled_amount: resp.executed_qty,
+            typ: match resp.order_type.as_str() {
+                "LIMIT" | "LIMIT_MAKER" => OrderType::Limit,
+                _ => OrderType::Market,
+            },
+            time_in_force: match resp.time_in_force.as_str() {
+                "GTC" => TimeInForce::GTC,
+                "IOC" => TimeInForce::IOC,
+                "FOK" => TimeInForce::FOK,
+                _ => TimeInForce::GTC,
+            },
+            side: match resp.side.as_str() {
+                "BUY" => ex_core::Side::Buy,
+                "SELL" => ex_core::Side::Sell,
+                _ => ex_core::Side::Buy,
+            },
+            state: match resp.status.as_str() {
                 "NEW" => ex_core::model::OrderState::New,
                 "PARTIALLY_FILLED" => ex_core::model::OrderState::PartiallyFilled,
                 "FILLED" => ex_core::model::OrderState::Filled,

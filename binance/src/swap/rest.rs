@@ -779,7 +779,7 @@ impl<URL: BnRest> BnAsyncRest<URL> {
             .header(HEADER_KEY, &self.key)
             .send()
             .await?;
-        log::info!("listen_key_req response: {r:?}");
+        // log::info!("listen_key_req response: {r:?}");
         let status = r.status();
         let body = r.text().await?;
         if !status.is_success() {
@@ -799,14 +799,14 @@ impl<URL: BnRest> BnAsyncRest<URL> {
         if let Some(query) = query {
             url.set_query(Some(&format!("listenKey={query}")));
         }
-        log::info!("listen_key_req: {method} {url}");
+        // log::info!("listen_key_req: {method} {url}");
         let r = self
             .client
             .request(method, url)
             .header(HEADER_KEY, &self.key)
             .send()
             .await?;
-        log::info!("listen_key_req response: {r:?}");
+        // log::info!("listen_key_req response: {r:?}");
         let status = r.status();
         let body = r.text().await?;
         if !status.is_success() {
@@ -839,6 +839,22 @@ impl<URL: BnRest> BnAsyncRest<URL> {
         } else {
             self.get(PATH_FUNDING_INFO, &()).await
         }
+    }
+    pub async fn get_funding_history_by_symbol(
+        &self,
+        symbol: Symbol,
+        start_time: Option<u64>,
+        end_time: Option<u64>,
+        limit: Option<u32>,
+    ) -> Result<Vec<Funding>, Error> {
+        let params = model::FundingRateHistoryParams {
+            symbol: BnSymbol::new(symbol, false),
+            start_time,
+            end_time,
+            limit,
+        };
+        let history: Vec<model::BnFundingRateHistory> = self.get(PATH_FUNDING_RATE, &params).await?;
+        Ok(history.into_iter().map(|h| h.to_funding()).collect())
     }
 }
 
@@ -979,6 +995,7 @@ mod path {
     pub const PATH_KLINE: &str = "/fapi/v1/klines";
     pub const PATH_FUNDING: &str = "/fapi/v1/premiumIndex";
     pub const PATH_FUNDING_INFO: &str = "/fapi/v1/fundingInfo";
+    pub const PATH_FUNDING_RATE: &str = "/fapi/v1/fundingRate";
 
     /// private api
     pub const PATH_USER_TRADE: &str = "/fapi/v1/userTrades";

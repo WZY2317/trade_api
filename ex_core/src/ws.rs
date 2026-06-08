@@ -24,6 +24,7 @@ pub type OnConnectReady = Box<dyn Fn(Exchange) + Send + Sync>;
 pub type OnConnectionChange = Box<dyn FnMut(WebsocketEvent) + Send + Sync>;
 pub type OnMarkPrice = Box<dyn FnMut(MarkPrice) + Send>;
 pub type OnFunding = Box<dyn FnMut(FundingWs) + Send>;
+pub type OnFundingUpdate = Box<dyn FnMut(Funding) + Send>;
 pub type OnTrades = Box<dyn FnMut(Trade) + Send>;
 pub type OnTrade = Box<dyn FnMut(SingleTrade) + Send + Sync>;
 pub type OnPlanOrder = Box<dyn FnMut(Box<PlanOrder>) + Send>;
@@ -101,6 +102,7 @@ pub struct Callbacks {
     pub on_account: Option<OnAccount>,
     pub on_mark_price: Option<OnMarkPrice>,
     pub on_funding: Option<OnFunding>,
+    pub on_funding_update: Option<OnFundingUpdate>,
     pub on_trade: Option<OnTrades>,
     pub on_single_trade: Option<OnTrade>,
     pub on_connection_change: Option<OnConnectionChange>,
@@ -116,6 +118,7 @@ pub type AsyncPositionCb = Box<dyn Fn(Position) -> Out + Send + Sync>;
 pub type AsyncAccountCb = Box<dyn Fn(BalanceWs) -> Out + Send + Sync>;
 pub type AsyncMarkPriceCb = Box<dyn Fn(MarkPrice) -> Out + Send + Sync>;
 pub type AsyncFundingRateCb = Box<dyn Fn(FundingWs) -> Out + Send + Sync>;
+pub type AsyncFundingRateUpdateCb = Box<dyn Fn(Funding) -> Out + Send + Sync>;
 pub type AsyncPlanOrderCb = Box<dyn Fn(Box<PlanOrder>) -> Out + Send + Sync>;
 pub type AsyncBarCb = Box<dyn Fn(SyKline) -> Out + Send + Sync>;
 pub type AsyncTradeCb = Box<dyn Fn(SingleTrade) -> Out + Send + Sync>;
@@ -167,7 +170,7 @@ pub struct Subscribe {
 
     pub depth_cb: Option<AsyncDepthrCb>,
     pub funding_rate_cb: Option<AsyncFundingRateCb>,
-
+    pub funding_rate_update_cb: Option<AsyncFundingRateUpdateCb>,
     pub mark_price_cb: Option<AsyncMarkPriceCb>,
 
     /// private ws channel
